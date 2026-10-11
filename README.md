@@ -71,6 +71,13 @@ read_aloud = chatgpt   # chatgpt (ChatGPT's own voice) or susu
 voice = cove           # ChatGPT's read aloud voice
 ```
 
+## When something goes wrong
+
+The window keeps a log in `~/.local/share/gpttui/gpttui.log` (macOS:
+`~/Library/Application Support/gpttui/gpttui.log`): the keys pressed outside
+the message box, every status line message and every failed call. It never
+holds what you type into the message box, chat text or tokens.
+
 ## Requirements
 
 The browser engine is Google's Chrome for Testing. It cannot be bundled, so

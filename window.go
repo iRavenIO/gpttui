@@ -51,7 +51,10 @@ func runWindow() error {
 	defer engine.Shutdown()
 	defer e.Close()
 	cfg := loadConfig()
+	openLog()
+	defer closeLog()
 	return ui.Run(backend{e}, ui.Options{
+		Log:         logf,
 		ReadAloud:   cfg["read_aloud"],
 		Voice:       cfg["voice"],
 		HistoryPath: filepath.Join(engine.DataDir(), "cmd_history"),
@@ -94,6 +97,9 @@ func loadConfig() map[string]string {
 type backend struct{ e *engine.Engine }
 
 func uiErr(err error) error {
+	if err != nil {
+		logErr(err)
+	}
 	switch {
 	case err == nil:
 		return nil

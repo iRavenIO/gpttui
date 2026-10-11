@@ -284,6 +284,13 @@ func (m *window) say(text string, bad bool) tea.Cmd {
 
 func (m *window) sayFor(text string, bad bool, d time.Duration) tea.Cmd {
 	m.status, m.bad = text, bad
+	if m.opts.Log != nil {
+		level := "status"
+		if bad {
+			level = "problem"
+		}
+		m.opts.Log("%s: %s", level, text)
+	}
 	m.statusSeq++
 	seq := m.statusSeq
 	return tea.Tick(d, func(time.Time) tea.Msg { return statusClearMsg{seq} })

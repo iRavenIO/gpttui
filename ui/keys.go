@@ -138,6 +138,9 @@ func (m *window) composerKey(k tea.KeyMsg) tea.Cmd {
 
 func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 	key := k.String()
+	if m.opts.Log != nil {
+		m.opts.Log("key %s (%d messages, selected %d, thread %t)", key, len(m.thread.Messages), m.msgSel, m.thread.ID != "")
+	}
 	if key != "g" {
 		defer func() { m.pendG = false }()
 	}
