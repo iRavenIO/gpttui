@@ -5,8 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +33,7 @@ type fakePage struct {
 	watching bool
 	clicks   []string
 	navs     []string
+	routes   []string
 	// how the page behaves
 	connectAfter time.Duration // Start Voice -> End Voice; 0 never connects
 	endStuck     bool          // End Voice does nothing
@@ -43,7 +46,7 @@ type fakePage struct {
 func newFakePage(t *testing.T) *fakePage {
 	f := &fakePage{
 		t:        t,
-		buttons:  map[string]bool{labelStartVoice: true, labelDictate: true},
+		buttons:  map[string]bool{labelStartVoice: true, labelDictate: true, labelTempOn: true},
 		disabled: map[string]bool{},
 		stop:     make(chan struct{}),
 		path:     "/c/6acbd438-10ec-83ed-b739-05758500b5fb",
@@ -136,7 +139,7 @@ func (f *fakePage) serve(ws *websocket.Conn) {
 	}
 }
 
-var allLabels = []string{labelDictate, labelStopDictation, labelCancelDictation, labelStartVoice, labelEndVoice, labelMicOff, labelMicOn}
+var allLabels = []string{labelTempOn, labelTempOff, labelDictate, labelStopDictation, labelCancelDictation, labelStartVoice, labelEndVoice, labelMicOff, labelMicOn}
 
 func jsonString(v any) string {
 	b, _ := json.Marshal(v)
@@ -183,6 +186,25 @@ func (f *fakePage) eval(expr string) (any, bool) {
 		f.watching = false
 		f.mu.Unlock()
 		return true, true
+	case strings.HasPrefix(expr, `(()=>{const want="`):
+		q := strings.TrimPrefix(expr, `(()=>{const want=`)
+		want, err := strconv.Unquote(q[:strings.Index(q, ";if(")])
+		if err != nil {
+			return "", true
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.routes = append(f.routes, want)
+		f.path, _, _ = strings.Cut(want, "?")
+		return "pushed", true
+	case expr == newChatJS:
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		// the app's New chat: a normal new chat
+		f.clicks = append(f.clicks, "New chat")
+		f.path = "/"
+		f.buttons[labelTempOn], f.buttons[labelTempOff] = true, false
+		return "ok", true
 	case strings.HasPrefix(expr, "(()=>{const want=new Set("):
 		q := strings.TrimPrefix(expr, "(()=>{const want=new Set(")
 		var want []string
@@ -254,6 +276,10 @@ func (f *fakePage) click(l string) string {
 		if !endStuck {
 			f.set([]string{labelStartVoice}, labelEndVoice, labelMicOff, labelMicOn)
 		}
+	case labelTempOn:
+		f.set([]string{labelTempOff}, labelTempOn)
+	case labelTempOff:
+		f.set([]string{labelTempOn}, labelTempOff)
 	case labelDictate:
 		f.set([]string{labelStopDictation, labelCancelDictation}, labelDictate)
 	case labelStopDictation:
@@ -316,18 +342,35 @@ func (f *fakePage) voiceGone() bool {
 	return f.buttons[labelStartVoice] && !f.buttons[labelEndVoice] && !f.buttons[labelMicOn] && !f.buttons[labelMicOff]
 }
 
+// shutCount counts the browser closes a test caused; one not allowed is
+// an error.
+type shutCount struct {
+	n       atomic.Int32
+	allowed atomic.Bool
+}
+
+func (s *shutCount) allow()     { s.allowed.Store(true) }
+func (s *shutCount) count() int { return int(s.n.Load()) }
+
 // fast shortens the session's waits for a test.
-func fast(t *testing.T) {
+func fast(t *testing.T) *shutCount {
 	old := []time.Duration{voiceConnect, voiceQuiet, voiceFetchEvery, voiceSaved, voiceEndWait, endConfirm, buttonPoll, pageWait}
 	voiceConnect, voiceQuiet, voiceFetchEvery, voiceSaved = 800*time.Millisecond, 2*time.Second, 50*time.Millisecond, 300*time.Millisecond
 	voiceEndWait, endConfirm, buttonPoll, pageWait = time.Second, 150*time.Millisecond, 20*time.Millisecond, 400*time.Millisecond
 	oldShut := shutBrowser
-	shutBrowser = func() { t.Error("the browser would have been closed") }
+	sc := &shutCount{}
+	shutBrowser = func() {
+		sc.n.Add(1)
+		if !sc.allowed.Load() {
+			t.Error("the browser would have been closed")
+		}
+	}
 	t.Cleanup(func() {
 		shutBrowser = oldShut
 		voiceConnect, voiceQuiet, voiceFetchEvery, voiceSaved = old[0], old[1], old[2], old[3]
 		voiceEndWait, endConfirm, buttonPoll, pageWait = old[4], old[5], old[6], old[7]
 	})
+	return sc
 }
 
 // drain reads the session to its end. The page must be free when the last
@@ -356,7 +399,8 @@ func drain(t *testing.T, e *Engine, ch <-chan VoiceEvent) VoiceEvent {
 }
 
 func TestVoiceConnectTimeoutTearsDown(t *testing.T) {
-	fast(t)
+	sc := fast(t)
+	sc.allow()
 	f := newFakePage(t)
 	f.endStuck = true // and End Voice never even shows
 	e := f.engine()
@@ -368,8 +412,9 @@ func TestVoiceConnectTimeoutTearsDown(t *testing.T) {
 	if last.State != "error" || last.Err == nil || !strings.Contains(last.Err.Error(), "did not start") {
 		t.Fatalf("last %+v", last)
 	}
-	if f.navigations() != 1 || !f.voiceGone() {
-		t.Fatalf("the page was not loaded again: navs %d gone %v", f.navigations(), f.voiceGone())
+	// never a reload: the page did not end it, so the browser is closed
+	if f.navigations() != 0 || sc.count() != 1 {
+		t.Fatalf("navs %d shuts %d", f.navigations(), sc.count())
 	}
 }
 
@@ -429,8 +474,9 @@ func TestVoiceEndWhileConnecting(t *testing.T) {
 	}
 }
 
-func TestVoiceEndStuckReloads(t *testing.T) {
-	fast(t)
+func TestVoiceEndStuckClosesTheBrowser(t *testing.T) {
+	sc := fast(t)
+	sc.allow()
 	f := newFakePage(t)
 	f.connectAfter = 50 * time.Millisecond
 	f.endStuck = true
@@ -446,8 +492,9 @@ func TestVoiceEndStuckReloads(t *testing.T) {
 	if last := drain(t, e, ch); last.State != "ended" {
 		t.Fatalf("last %+v", last)
 	}
-	if f.did(labelEndVoice) == 0 || f.navigations() != 1 || !f.voiceGone() {
-		t.Fatalf("end clicks %d navs %d", f.did(labelEndVoice), f.navigations())
+	// End Voice, then the microphone off and End Voice again; never a reload
+	if f.did(labelEndVoice) == 0 || f.did(labelMicOff) != 1 || f.navigations() != 0 || sc.count() != 1 {
+		t.Fatalf("end clicks %d mic off %d navs %d shuts %d", f.did(labelEndVoice), f.did(labelMicOff), f.navigations(), sc.count())
 	}
 }
 
@@ -544,14 +591,14 @@ func TestVoiceLostPageTearsDown(t *testing.T) {
 	if last.State != "error" {
 		t.Fatalf("last %+v", last)
 	}
-	// a new connection loaded the page again
-	if f.navigations() != 1 || !f.voiceGone() {
+	// a new connection ended it with End Voice, without a reload
+	if f.navigations() != 0 || !f.voiceGone() || f.did(labelEndVoice) == 0 {
 		t.Fatalf("navs %d gone %v", f.navigations(), f.voiceGone())
 	}
 }
 
 func TestDictateStopFallsBackToCancel(t *testing.T) {
-	fast(t)
+	sc := fast(t)
 	f := newFakePage(t)
 	e := f.engine()
 	if err := e.DictateStart(); err != nil {
@@ -576,7 +623,8 @@ func TestDictateStopFallsBackToCancel(t *testing.T) {
 	}
 	e.page.Unlock()
 
-	// Cancel does not work either: the page is loaded again.
+	// Cancel does not work either: never a reload; the browser is closed.
+	sc.allow()
 	if err := e.DictateStart(); err != nil {
 		t.Fatal(err)
 	}
@@ -589,8 +637,8 @@ func TestDictateStopFallsBackToCancel(t *testing.T) {
 	f.mu.Lock()
 	rec = f.buttons[labelStopDictation] || f.buttons[labelCancelDictation]
 	f.mu.Unlock()
-	if rec || f.navigations() != 1 {
-		t.Fatalf("recording %v navs %d", rec, f.navigations())
+	if !rec || f.navigations() != 0 || sc.count() != 1 || f.did(labelCancelDictation) != 3 {
+		t.Fatalf("recording %v navs %d shuts %d cancels %d", rec, f.navigations(), sc.count(), f.did(labelCancelDictation))
 	}
 }
 

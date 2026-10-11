@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"gitlab.com/koushamad/gpttui/listcache"
 	"gitlab.com/koushamad/tuikit/clip"
 	"gitlab.com/koushamad/tuikit/cmdline"
 	tk "gitlab.com/koushamad/tuikit/ui"
@@ -23,14 +24,15 @@ const (
 	// reopenAfter is the pause before the one more try to open the chat
 	// after voice mode (its page may still be changing its address).
 	reopenAfter = 1500 * time.Millisecond
-	// titleAfter is when the list is read again for a chat that had no
-	// title yet (ChatGPT names a chat a moment after it is saved).
-	titleAfter = 10 * time.Second
+	// titleAfter is when a chat that is still without a title is fetched
+	// (that one conversation, never the list) for it. The answer stream
+	// usually names a new chat itself.
+	titleAfter = 5 * time.Second
 )
 
-// listRetry are the waits before the list is loaded again after an error,
-// one after another (the last repeats), so a rate limit is not hammered.
-var listRetry = []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
+// listBackoff are the waits after a failed list request, one after
+// another (the last repeats), so a rate limit is not hammered.
+var listBackoff = []time.Duration{60 * time.Second, 120 * time.Second, 240 * time.Second}
 
 type pane int
 
@@ -75,9 +77,7 @@ type window struct {
 	// sidebar
 	convs     []Conversation
 	more      bool // the last page was full: there may be more
-	loading   bool
-	listFails int  // list errors in a row, for listRetry
-	listRetry bool // a retry of the list is waiting
+	loading   bool // a list request is out
 	listSel   int  // index into visible()
 	listTop   int
 	filter    string
@@ -139,7 +139,20 @@ type window struct {
 	reopenTry    bool          // one more try left for it
 	frameEvery   time.Duration // the voice picture's animation step
 
+	// the list gate: every list request goes through requestList, at most
+	// one per listcache.Gap; wishes meanwhile wait for the next slot
+	listAt     time.Time // when the last list request went out
+	listUntil  time.Time // no list request before this (after an error)
+	listFails  int       // failed list requests in a row
+	listSlot   bool      // a tick for the next slot is waiting
+	listGen    int       // the slot tick that counts
+	wantTop    bool      // the first page is wished
+	wantMore   bool      // the next page is wished
+	fetched    time.Time // when the list was last read from ChatGPT
+	titleAsked map[string]bool
+
 	// replaceable in tests
+	now      func() time.Time
 	copyText func(string) error
 	sys      system
 }
@@ -188,6 +201,8 @@ func newWindow(b Backend, opts Options, theme palette, mode tk.ColorMode) *windo
 		model:      opts.Model,
 		voice:      opts.Voice,
 		copyText:   clip.Copy,
+		now:        time.Now,
+		titleAsked: map[string]bool{},
 		sys:        realSystem{},
 		frameEvery: 120 * time.Millisecond,
 	}
@@ -220,9 +235,14 @@ type threadMsg struct {
 
 type reopenMsg struct{ id string }
 
-type listRetryMsg struct{ offset int }
+type listSlotMsg struct{ gen int }
 
 type titleCheckMsg struct{ id string }
+
+type titleMsg struct {
+	id, title string
+	err       error
+}
 
 type newChatMsg struct {
 	temporary bool
@@ -248,13 +268,43 @@ type statusMsg struct {
 
 type statusClearMsg struct{ seq int }
 
-// loadConvs loads a page of the list, unless a retry after an error is
-// waiting: that one loads it then.
-func (m *window) loadConvs(offset int) tea.Cmd {
-	if m.listRetry {
+// requestList wishes the first page (top) or the next one. It is the
+// only way to the list endpoint: ChatGPT limits it hard (HTTP 429), so
+// at most one request goes out per listcache.Gap, and wishes made
+// meanwhile are served together in the next slot.
+func (m *window) requestList(top bool) tea.Cmd {
+	if top {
+		m.wantTop = true
+	} else {
+		m.wantMore = true
+	}
+	return m.pumpList()
+}
+
+// pumpList sends the wished request when the gate allows it, else books a
+// tick for the moment it does.
+func (m *window) pumpList() tea.Cmd {
+	if m.loading || (!m.wantTop && !m.wantMore) {
 		return nil
 	}
-	m.loading = true
+	now, at := m.now(), m.nextListAt()
+	if now.Before(at) {
+		if m.listSlot {
+			return nil
+		}
+		m.listSlot = true
+		m.listGen++
+		gen := m.listGen
+		return tea.Tick(at.Sub(now), func(time.Time) tea.Msg { return listSlotMsg{gen} })
+	}
+	offset := 0
+	if m.wantTop {
+		m.wantTop = false
+	} else {
+		m.wantMore = false
+		offset = len(m.convs)
+	}
+	m.loading, m.listAt = true, now
 	b := m.b
 	return func() tea.Msg {
 		items, err := b.Conversations(offset, pageSize)
@@ -262,10 +312,61 @@ func (m *window) loadConvs(offset int) tea.Cmd {
 	}
 }
 
+// nextListAt is the first moment the gate lets a list request out.
+func (m *window) nextListAt() time.Time {
+	var at time.Time
+	if !m.listAt.IsZero() {
+		at = m.listAt.Add(listcache.Gap)
+	}
+	if m.listUntil.After(at) {
+		at = m.listUntil
+	}
+	return at
+}
+
+// loadCache shows the list saved on disk at once; the gate counts from
+// when it was read from ChatGPT, so a list read a moment ago (by another
+// gpttui) is not asked again at once.
+func (m *window) loadCache() {
+	if m.opts.CachePath == "" {
+		return
+	}
+	f, err := listcache.Load(m.opts.CachePath)
+	if err != nil {
+		return
+	}
+	m.convs = m.convs[:0]
+	for _, it := range f.Items {
+		m.convs = append(m.convs, Conversation{ID: it.ID, Title: it.Title, Updated: it.Updated, Pinned: it.Pinned})
+	}
+	sort.SliceStable(m.convs, func(i, j int) bool { return m.convs[i].Pinned && !m.convs[j].Pinned })
+	m.more, m.fetched = f.More, f.Fetched
+	if now := m.now(); f.Fetched.Before(now) {
+		m.listAt = f.Fetched
+	}
+}
+
+// saveCache writes the list to disk after every change.
+func (m *window) saveCache() {
+	if m.opts.CachePath == "" {
+		return
+	}
+	f := listcache.File{Fetched: m.fetched, More: m.more}
+	for _, c := range m.convs {
+		if !c.Archived {
+			f.Items = append(f.Items, listcache.Item{ID: c.ID, Title: c.Title, Updated: c.Updated, Pinned: c.Pinned})
+		}
+	}
+	if err := listcache.Save(m.opts.CachePath, f); err != nil && m.opts.Log != nil {
+		m.opts.Log("error saving the list: %v", err)
+	}
+}
+
 func (m *window) Init() tea.Cmd {
 	b := m.b
+	m.loadCache()
 	return tea.Batch(
-		m.loadConvs(0),
+		m.requestList(true),
 		func() tea.Msg {
 			ok, email, err := b.SignedIn()
 			return signedInMsg{ok, email, err}
@@ -330,24 +431,28 @@ func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			return m, m.listFailed(msg)
 		}
-		m.listFails = 0
+		m.listFails, m.listUntil = 0, time.Time{}
 		m.mergeConvs(msg.offset, msg.items)
 		m.more = len(msg.items) >= pageSize
+		m.fetched = m.now()
 		m.titleFromList()
-		return m, nil
-	case listRetryMsg:
-		m.listRetry = false
-		return m, m.loadConvs(msg.offset)
+		m.saveCache()
+		return m, m.pumpList()
+	case listSlotMsg:
+		if msg.gen != m.listGen {
+			return m, nil
+		}
+		m.listSlot = false
+		return m, m.pumpList()
 	case reopenMsg:
 		if m.reopen != msg.id || m.busy != pageIdle {
 			return m, nil
 		}
 		return m, m.open(msg.id)
 	case titleCheckMsg:
-		if m.thread.ID == msg.id && strings.TrimSpace(m.thread.Title) == "" {
-			return m, m.loadConvs(0)
-		}
-		return m, nil
+		return m, m.fetchTitle(msg.id)
+	case titleMsg:
+		return m, m.gotTitle(msg)
 	case signedInMsg:
 		m.signChecked, m.signedIn, m.email = true, msg.ok, msg.email
 		return m, m.fail(msg.err)
@@ -434,21 +539,114 @@ func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // listFailed keeps the list as it is (never cleared on an error), says
-// why in plain words and loads it again later, waiting longer each time.
+// why once in plain words and wishes the same page again after a growing
+// wait (listBackoff); further failures are quiet.
 func (m *window) listFailed(msg convsMsg) tea.Cmd {
-	wait := listRetry[min(m.listFails, len(listRetry)-1)]
+	wait := listBackoff[min(m.listFails, len(listBackoff)-1)]
 	m.listFails++
-	text := fmt.Sprintf("Could not load the conversations: %s Trying again in %d s", plainError(msg.err), int(wait.Seconds()))
-	if errors.Is(msg.err, ErrRateLimited) {
-		text = "ChatGPT is limiting requests: the list will refresh in a minute"
+	m.listUntil = m.now().Add(wait)
+	if msg.offset == 0 {
+		m.wantTop = true
+	} else {
+		m.wantMore = true
 	}
-	say := m.sayFor(text, true, 2*statusFor)
-	if m.listRetry {
-		return say
+	var say tea.Cmd
+	if m.listFails == 1 {
+		text := fmt.Sprintf("Could not load the conversations: %s Trying again in %d s", plainError(msg.err), int(wait.Seconds()))
+		if errors.Is(msg.err, ErrRateLimited) {
+			text = "ChatGPT is limiting requests: the list will refresh in a minute"
+		}
+		say = m.sayFor(text, true, 2*statusFor)
 	}
-	m.listRetry = true
-	offset := msg.offset
-	return tea.Batch(say, tea.Tick(wait, func(time.Time) tea.Msg { return listRetryMsg{offset} }))
+	return tea.Batch(say, m.pumpList())
+}
+
+// touched brings a conversation that was just written to (an answer, a
+// voice session) to the top of the list with the time now, without asking
+// ChatGPT for the list: a new one is put in. Without a title yet it shows
+// "New chat", and its title is fetched once a moment later unless the
+// answer stream brings it first.
+func (m *window) touched(id, title string) tea.Cmd {
+	if id == "" {
+		return nil
+	}
+	title = strings.TrimSpace(title)
+	m.keepSelection(func() {
+		c := Conversation{ID: id}
+		for i, x := range m.convs {
+			if x.ID == id {
+				c = x
+				m.convs = append(m.convs[:i:i], m.convs[i+1:]...)
+				break
+			}
+		}
+		c.Updated = m.now()
+		if title != "" {
+			c.Title = title
+		}
+		m.convs = append([]Conversation{c}, m.convs...)
+		sort.SliceStable(m.convs, func(i, j int) bool { return m.convs[i].Pinned && !m.convs[j].Pinned })
+	})
+	m.saveCache()
+	return m.needTitle(id)
+}
+
+// needTitle books one title fetch for a conversation still without one.
+func (m *window) needTitle(id string) tea.Cmd {
+	if m.titleAsked[id] || m.convTitle(id) != "" {
+		return nil
+	}
+	m.titleAsked[id] = true
+	return tea.Tick(titleAfter, func(time.Time) tea.Msg { return titleCheckMsg{id} })
+}
+
+func (m *window) convTitle(id string) string {
+	for _, c := range m.convs {
+		if c.ID == id {
+			return strings.TrimSpace(c.Title)
+		}
+	}
+	return ""
+}
+
+// fetchTitle reads that one conversation (not the list) for its title.
+func (m *window) fetchTitle(id string) tea.Cmd {
+	if m.convTitle(id) != "" {
+		return nil
+	}
+	b := m.b
+	return func() tea.Msg {
+		title, err := b.Title(id)
+		return titleMsg{id, title, err}
+	}
+}
+
+// gotTitle names the conversation in the list and, when open, the chat.
+func (m *window) gotTitle(msg titleMsg) tea.Cmd {
+	title := strings.TrimSpace(msg.title)
+	if msg.err != nil || title == "" {
+		if msg.err != nil && m.opts.Log != nil {
+			m.opts.Log("no title for a new chat: %v", msg.err)
+		}
+		return nil
+	}
+	m.setTitle(msg.id, title)
+	return nil
+}
+
+func (m *window) setTitle(id, title string) {
+	changed := false
+	for i := range m.convs {
+		if m.convs[i].ID == id && m.convs[i].Title != title {
+			m.convs[i].Title, changed = title, true
+		}
+	}
+	if m.thread.ID == id && strings.TrimSpace(m.thread.Title) == "" {
+		m.thread.Title = title
+	}
+	if changed {
+		m.saveCache()
+	}
 }
 
 // titleFromList names the open chat from the list when its fetch had no
@@ -468,10 +666,26 @@ func (m *window) titleFromList() {
 // mergeConvs takes a page of conversations: the first page replaces what
 // was loaded, later ones add to it. Pinned ones go first.
 func (m *window) mergeConvs(offset int, items []Conversation) {
+	m.keepSelection(func() { m.merge(offset, items) })
+}
+
+// keepSelection runs change and keeps the same conversation selected.
+func (m *window) keepSelection(change func()) {
 	var keepID string
 	if v := m.visible(); m.listSel < len(v) {
 		keepID = m.convs[v[m.listSel]].ID
 	}
+	change()
+	if keepID != "" {
+		for i, idx := range m.visible() {
+			if m.convs[idx].ID == keepID {
+				m.listSel = i
+			}
+		}
+	}
+}
+
+func (m *window) merge(offset int, items []Conversation) {
 	if offset == 0 {
 		rest := []Conversation{}
 		if len(m.convs) > len(items) {
@@ -498,13 +712,6 @@ func (m *window) mergeConvs(offset int, items []Conversation) {
 		}
 	}
 	sort.SliceStable(m.convs, func(i, j int) bool { return m.convs[i].Pinned && !m.convs[j].Pinned })
-	if keepID != "" {
-		for i, idx := range m.visible() {
-			if m.convs[idx].ID == keepID {
-				m.listSel = i
-			}
-		}
-	}
 }
 
 // visible are the indexes of the conversations the filter lets through.
@@ -608,7 +815,10 @@ func (m *window) event(msg eventMsg) tea.Cmd {
 		if m.temporary {
 			return nil
 		}
-		return m.loadConvs(0)
+		if ev.Title != "" {
+			m.thread.Title = ev.Title
+		}
+		return m.touched(m.thread.ID, firstOf(ev.Title, m.thread.Title))
 	}
 	if ev.Text != m.answer {
 		m.answer, m.dirty = ev.Text, true
@@ -776,7 +986,7 @@ func (m *window) open(id string) tea.Cmd {
 
 // opened shows a conversation Open fetched. After voice mode the page may
 // still be changing its address (or busy a moment): that open is tried
-// once more, and the list is read again for the new chat's title.
+// once more, and the chat goes to the top of the list (no list request).
 func (m *window) opened(msg threadMsg) tea.Cmd {
 	after := msg.id != "" && msg.id == m.reopen
 	if msg.err != nil {
@@ -785,12 +995,10 @@ func (m *window) opened(msg threadMsg) tea.Cmd {
 			id := msg.id
 			return tea.Tick(reopenAfter, func(time.Time) tea.Msg { return reopenMsg{id} })
 		}
-		cmd := m.fail(msg.err)
 		if after {
 			m.reopen = ""
-			cmd = tea.Batch(cmd, m.loadConvs(0))
 		}
-		return cmd
+		return m.fail(msg.err)
 	}
 	m.thread, m.temporary = msg.t, false
 	m.msgSel = len(m.thread.Messages) - 1
@@ -800,12 +1008,8 @@ func (m *window) opened(msg threadMsg) tea.Cmd {
 		return nil
 	}
 	m.reopen = ""
-	cmds := []tea.Cmd{m.loadConvs(0)}
-	if strings.TrimSpace(m.thread.Title) == "" {
-		id := msg.id
-		cmds = append(cmds, tea.Tick(titleAfter, func(time.Time) tea.Msg { return titleCheckMsg{id} }))
-	}
-	return tea.Batch(cmds...)
+	m.titleFromList()
+	return m.touched(msg.id, m.thread.Title)
 }
 
 func (m *window) newChat(temporary bool) tea.Cmd {

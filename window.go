@@ -30,6 +30,10 @@ func runWindow() error {
 	if err := engine.Setup(false, printProgress); err != nil {
 		return err
 	}
+	// The log is open before the engine starts, so its one page load is
+	// recorded too.
+	openLog("")
+	defer closeLog()
 	e, err := engine.Start()
 	if err != nil {
 		return err
@@ -51,13 +55,12 @@ func runWindow() error {
 	defer engine.Shutdown()
 	defer e.Close()
 	cfg := loadConfig()
-	openLog()
-	defer closeLog()
 	return ui.Run(backend{e}, ui.Options{
 		Log:         logf,
 		ReadAloud:   cfg["read_aloud"],
 		Voice:       cfg["voice"],
 		HistoryPath: filepath.Join(engine.DataDir(), "cmd_history"),
+		CachePath:   cachePath(),
 		Quit:        hup.Done(),
 	})
 }
@@ -114,12 +117,18 @@ func uiErr(err error) error {
 }
 
 func (b backend) Conversations(offset, limit int) ([]ui.Conversation, error) {
-	cs, err := b.e.Conversations(offset, limit)
+	cs, err := listPage(b.e, offset, limit)
 	out := make([]ui.Conversation, len(cs))
 	for i, c := range cs {
 		out[i] = ui.Conversation(c)
 	}
 	return out, uiErr(err)
+}
+
+// Title fetches that one conversation (not the list) for its title.
+func (b backend) Title(id string) (string, error) {
+	t, err := b.e.Thread(id)
+	return t.Title, uiErr(err)
 }
 
 func (b backend) Open(id string) (ui.Thread, error) {

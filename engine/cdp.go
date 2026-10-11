@@ -120,7 +120,9 @@ func startBrowser(headless bool) (*exec.Cmd, error) {
 			"--window-size=1400,1000",
 			"--disable-blink-features=AutomationControlled",
 			"--user-agent="+userAgent(runtime.GOOS, st.ChromeVersion),
-			"https://chatgpt.com/")
+			// An empty first page: the window and every command open a
+			// chatgpt.com tab of their own, so none uses another's page.
+			"about:blank")
 	} else {
 		args = append(args, "--app=https://chatgpt.com/")
 	}

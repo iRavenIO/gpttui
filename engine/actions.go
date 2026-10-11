@@ -147,7 +147,12 @@ func (e *Engine) where() (pageInfo, error) {
 
 // buttons says which of the labels are on the page now.
 func (e *Engine) buttons(labels ...string) (map[string]bool, error) {
-	raw, err := e.c.eval(buttonsJS(labels...), pageWait)
+	return buttonsOn(e.c, labels...)
+}
+
+// buttonsOn says which of the labels are on the page behind c now.
+func buttonsOn(c *cdp, labels ...string) (map[string]bool, error) {
+	raw, err := c.eval(buttonsJS(labels...), pageWait)
 	if err != nil {
 		return nil, err
 	}
@@ -305,21 +310,26 @@ func (e *Engine) DictateStop() (string, error) {
 	return text, nil
 }
 
-// cancelDictation ends a recording for sure: Cancel dictation, then Dictate
-// must come back; else the page is loaded again. The composer is emptied.
+// cancelDictation ends a recording for sure, never by loading the page
+// again: Cancel dictation, then Dictate must come back; if not, Escape and
+// Cancel dictation once more; only when that fails too is the browser
+// closed, so no microphone is left on. The composer is emptied.
 func (e *Engine) cancelDictation() {
+	back := func() bool {
+		ok, err := e.waitButtons(voiceEndWait, func(b map[string]bool) bool {
+			return b[labelDictate] && !b[labelStopDictation] && !b[labelCancelDictation]
+		}, labelDictate, labelStopDictation, labelCancelDictation)
+		return err == nil && ok
+	}
 	e.click(labelCancelDictation, 2*time.Second)
-	back, err := e.waitButtons(voiceEndWait, func(b map[string]bool) bool {
-		return b[labelDictate] && !b[labelStopDictation] && !b[labelCancelDictation]
-	}, labelDictate, labelStopDictation, labelCancelDictation)
-	if err != nil || !back {
-		// The same chat again (a temporary one stays temporary).
-		u := "https://chatgpt.com/"
-		if pg, err := e.where(); err == nil && strings.HasPrefix(pg.Href, u) {
-			u = pg.Href
+	if !back() {
+		pressEscape(e.c)
+		e.click(labelCancelDictation, 2*time.Second)
+		if !back() {
+			logf("dictation did not end on the page; closing the browser")
+			shutBrowser()
+			return
 		}
-		e.resetPage(u)
-		return
 	}
 	e.clearComposer()
 }

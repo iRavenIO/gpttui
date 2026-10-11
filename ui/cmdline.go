@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"gitlab.com/koushamad/tuikit/cmdline"
@@ -255,7 +256,12 @@ func (m *window) execute(line string) tea.Cmd {
 		m.focus, m.filter, m.listSel, m.listTop = paneList, p.rest, 0, 0
 		m.filtering = p.rest == ""
 	case "reload":
-		return m.loadConvs(0)
+		cmd := m.requestList(true)
+		if m.loading {
+			return cmd
+		}
+		wait := max(time.Second, m.nextListAt().Sub(m.now())).Round(time.Second)
+		return tea.Batch(cmd, m.say(fmt.Sprintf("The list refreshes in %d s: ChatGPT allows it about once a minute", int(wait.Seconds())), false))
 	default:
 		return m.say(fmt.Sprintf("Unknown command %q; press ? for the list", p.name), true)
 	}

@@ -371,8 +371,8 @@ func TestVoiceModeView(t *testing.T) {
 	if strings.Contains(m.View(), "Voice ·") {
 		t.Fatal("the chat is back")
 	}
-	if b.count("conversations 0 28") < 2 {
-		t.Fatal("the sidebar is loaded again")
+	if b.count("conversations 0 28") != 1 || m.convs[0].ID != "c0" {
+		t.Fatalf("after voice the chat goes to the top without a list request: %v", b.calls)
 	}
 }
 

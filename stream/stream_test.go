@@ -214,3 +214,26 @@ func TestPatchedRecipientAndHidden(t *testing.T) {
 		t.Errorf("got %+v", u)
 	}
 }
+
+// A new chat's title comes in the answer stream (measured live
+// 2026-10-11), before message_stream_complete.
+func TestTitleGeneration(t *testing.T) {
+	in := `data: {"p":"","o":"add","v":{"message":{"id":"m1","author":{"role":"assistant"},"content":{"content_type":"text","parts":["Hi"]},"recipient":"all"},"conversation_id":"c1"}}
+data: {"type":"title_generation","title":"Greeting","conversation_id":"c1"}
+data: {"type":"title_generation","title":"  ","conversation_id":"c1"}
+data: {"type":"message_stream_complete","conversation_id":"c1"}
+`
+	ups := New().Feed([]byte(in))
+	var titles []string
+	for _, u := range ups {
+		if u.Title != "" {
+			titles = append(titles, u.Title)
+			if u.ConversationID != "c1" || u.Text != "Hi" || u.Done {
+				t.Fatalf("title update %+v", u)
+			}
+		}
+	}
+	if len(titles) != 1 || titles[0] != "Greeting" || !last(t, ups).Done {
+		t.Fatalf("titles %v", titles)
+	}
+}

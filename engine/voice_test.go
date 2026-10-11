@@ -76,11 +76,15 @@ func TestVoiceState(t *testing.T) {
 	if !voiceOver(map[string]bool{labelStartVoice: true}) {
 		t.Error("Start Voice alone is over")
 	}
+	if !voiceOver(map[string]bool{labelDictate: true}) {
+		t.Error("the composer back with text (Dictate, no Start Voice) is over")
+	}
 	for _, b := range []map[string]bool{
 		{},
 		{labelStartVoice: true, labelEndVoice: true},
 		{labelStartVoice: true, labelMicOn: true},
 		{labelStartVoice: true, labelMicOff: true},
+		{labelDictate: true, labelMicOn: true},
 	} {
 		if voiceOver(b) {
 			t.Errorf("%v is not over", b)

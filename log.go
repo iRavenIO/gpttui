@@ -26,7 +26,15 @@ var (
 
 func logPath() string { return filepath.Join(engine.DataDir(), "gpttui.log") }
 
-func openLog() {
+// openLog opens the log for the window (what is "") or a command, and
+// makes the engine record into it too.
+func openLog(what string) {
+	logMu.Lock()
+	open := logFile != nil
+	logMu.Unlock()
+	if open {
+		return
+	}
 	p := logPath()
 	if fi, err := os.Stat(p); err == nil && fi.Size() > logMax {
 		os.Rename(p, p+".old")
@@ -38,10 +46,16 @@ func openLog() {
 	logMu.Lock()
 	logFile = f
 	logMu.Unlock()
-	logf("start %s", version)
+	engine.SetLog(logf)
+	if what == "" {
+		logf("start %s", version)
+	} else {
+		logf("start %s: gpttui %s", version, what)
+	}
 }
 
 func closeLog() {
+	engine.SetLog(nil)
 	logMu.Lock()
 	defer logMu.Unlock()
 	if logFile != nil {

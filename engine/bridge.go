@@ -77,7 +77,23 @@ const (
 	labelEndVoice        = "End Voice"
 	labelMicOff          = "Turn off microphone" // shown while the mic is on
 	labelMicOn           = "Turn on microphone"  // shown while muted (and while connecting)
+	labelTempOn          = "Temporary chat"      // on a normal new chat: turns it temporary
+	labelTempOff         = "Turn off temporary chat"
 )
+
+// newChatJS clicks the app's New chat button (the one shown; the sidebar
+// and the header each have one). It answers "ok" or "none".
+const newChatJS = `(()=>{const b=[...document.querySelectorAll('button[aria-label="New chat"],a[aria-label="New chat"]')].find(b=>b.getBoundingClientRect().width>0&&!b.disabled);if(!b)return 'none';b.click();return 'ok'})()`
+
+// routeJS moves the app to path without loading a document: a click on
+// the app's own link to it when one is shown (the sidebar), else the
+// router's way, pushState plus popstate (measured live 2026-10-11: the app
+// shows the route and keeps the document). It answers "here", "link" or
+// "pushed".
+func routeJS(path string) string {
+	q := strconv.Quote(path)
+	return `(()=>{const want=` + q + `;if(location.pathname+location.search===want)return 'here';const a=[...document.querySelectorAll('a[href='+JSON.stringify(want)+']')].find(a=>a.getBoundingClientRect().width>0);if(a){a.click();return 'link'}history.pushState(history.state,'',want);dispatchEvent(new PopStateEvent('popstate',{state:history.state}));return 'pushed'})()`
+}
 
 // composerJS finds the composer (a ProseMirror contenteditable in the form).
 const composerJS = `(document.querySelector('form [contenteditable="true"]')||document.querySelector('#prompt-textarea[contenteditable="true"]')||document.querySelector('.ProseMirror[contenteditable="true"]'))`

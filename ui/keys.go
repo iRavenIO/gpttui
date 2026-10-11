@@ -278,7 +278,7 @@ func (m *window) moreIfNeeded() tea.Cmd {
 	if m.loading || !m.more || m.listSel < len(v)-1-3 {
 		return nil
 	}
-	return m.loadConvs(len(m.convs))
+	return m.requestList(false)
 }
 
 func (m *window) home() {

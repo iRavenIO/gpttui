@@ -45,6 +45,7 @@ type Event struct {
 	ConversationID string
 	MessageID      string
 	Text           string // full answer text so far (not just the new piece)
+	Title          string // the new chat's title, on "done" when the stream named it
 	Err            error
 }
 
@@ -79,51 +80,18 @@ type Engine struct {
 	loads     *loadWatch
 }
 
-// Start starts the hidden browser if needed and attaches to its main
-// chatgpt.com page (the window's), waiting until it is ready.
-func Start() (*Engine, error) {
-	if err := os.MkdirAll(dataDir(), 0o755); err != nil {
-		return nil, err
-	}
-	if err := ensureBrowser(); err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	var c *cdp
-	var err error
-	for time.Now().Before(deadline) {
-		if c, err = connect(); err == nil {
-			break
-		}
-		time.Sleep(300 * time.Millisecond)
-	}
-	if c == nil {
-		return nil, fmt.Errorf("engine not ready: %w", err)
-	}
-	e, err := attach(c)
-	if err != nil {
-		return nil, err
-	}
-	var href string
-	if raw, err := c.eval("location.href", 5*time.Second); err == nil {
-		json.Unmarshal(raw, &href)
-	}
-	if !strings.HasPrefix(href, "https://chatgpt.com") {
-		err = e.navigate("https://chatgpt.com/")
-	} else {
-		err = e.waitReady()
-	}
-	if err != nil {
-		c.close()
-		return nil, err
-	}
-	return e, nil
-}
+// Start opens the window's own chatgpt.com tab, starting the hidden
+// browser if needed. It is StartTab for the window: one way for everyone.
+func Start() (*Engine, error) { return startTab(context.Background(), "the window's page") }
 
 // StartTab starts the hidden browser if needed and opens a chatgpt.com page
 // of its own, for one command: the window's page is never touched. Close
 // closes the page again. A cancelled ctx gives up and closes it.
 func StartTab(ctx context.Context) (*Engine, error) {
+	return startTab(ctx, "a page for one command")
+}
+
+func startTab(ctx context.Context, reason string) (*Engine, error) {
 	if err := os.MkdirAll(dataDir(), 0o755); err != nil {
 		return nil, err
 	}
@@ -148,7 +116,7 @@ func StartTab(ctx context.Context) (*Engine, error) {
 		e, err := attach(c)
 		if err == nil {
 			e.tab = id
-			if err = e.navigate("https://chatgpt.com/"); err != nil {
+			if err = e.loadPage(reason); err != nil {
 				c.close()
 			}
 		}
@@ -250,13 +218,20 @@ func (w *loadWatch) seen(loader string) bool {
 	return w.loaded[loader]
 }
 
-// navigate opens u in the page, unless an answer or another navigation
-// holds it.
-func (e *Engine) navigate(u string) error {
+// The page is never reloaded. loadPage is the one place that loads a
+// document, used only when an engine starts on a page that is not on
+// chatgpt.com yet; every move after that is the app's own navigation
+// (route, New), as a click by the user is. A reload would make the app
+// fetch its data again (the rate-limited list among it) and end a voice
+// session.
+
+// loadPage loads chatgpt.com in the page and waits until it is ready.
+func (e *Engine) loadPage(reason string) error {
 	if !e.page.TryLock() {
 		return ErrBusy
 	}
 	defer e.page.Unlock()
+	logf("page load: %s", reason)
 	w := &loadWatch{loaded: map[string]bool{}, poke: make(chan struct{}, 1)}
 	e.mu.Lock()
 	e.loads = w
@@ -266,7 +241,7 @@ func (e *Engine) navigate(u string) error {
 		e.loads = nil
 		e.mu.Unlock()
 	}()
-	raw, err := e.c.call("Page.navigate", map[string]any{"url": u}, 30*time.Second)
+	raw, err := e.c.call("Page.navigate", map[string]any{"url": "https://chatgpt.com/"}, 30*time.Second)
 	if err != nil {
 		return err
 	}
@@ -278,7 +253,6 @@ func (e *Engine) navigate(u string) error {
 	if r.ErrorText != "" {
 		return fmt.Errorf("could not open ChatGPT: %s", r.ErrorText)
 	}
-	// No loader means the same document (only the fragment changed).
 	if r.LoaderID != "" {
 		timeout := time.NewTimer(60 * time.Second)
 		defer timeout.Stop()
@@ -294,6 +268,43 @@ func (e *Engine) navigate(u string) error {
 	}
 	return e.waitReady()
 }
+
+// route moves the app to path in the page, without a document load: it
+// clicks the app's link to it when one is shown, else it changes the
+// address the way the app's router does (pushState and popstate). It
+// waits until the page is there with its composer.
+func (e *Engine) route(path string) error {
+	raw, err := e.c.eval(routeJS(path), pageWait)
+	if err != nil {
+		return err
+	}
+	var how string
+	json.Unmarshal(raw, &how)
+	if how == "" {
+		return errors.New("could not move the ChatGPT page")
+	}
+	want, _, _ := strings.Cut(path, "?")
+	return e.waitPath(want)
+}
+
+// waitPath waits until the page shows want (a pathname) and is ready.
+func (e *Engine) waitPath(want string) error {
+	for deadline := time.Now().Add(routeWait); ; time.Sleep(buttonPoll) {
+		pg, err := e.where()
+		if err == errEngineStopped {
+			return err
+		}
+		if err == nil && pg.Path == want {
+			return e.waitReady()
+		}
+		if time.Now().After(deadline) {
+			return errors.New("ChatGPT did not open the page in time")
+		}
+	}
+}
+
+// routeWait is how long the app may take to show a route.
+var routeWait = 20 * time.Second
 
 // waitReady waits for a loaded chatgpt.com page with a composer (or a login
 // button when signed out). A Cloudflare check for more than 20 s is an error.
@@ -393,13 +404,18 @@ func (e *Engine) Thread(id string) (Thread, error) {
 	return parseThread(id, body)
 }
 
-// Open navigates the page to a conversation, so Send continues it, and
-// fetches it.
+// Open shows a conversation in the page (so Send continues it) by the
+// app's own navigation, and fetches it.
 func (e *Engine) Open(id string) (Thread, error) {
 	if err := CheckID("conversation", id); err != nil {
 		return Thread{}, err
 	}
-	if err := e.navigate("https://chatgpt.com/c/" + url.PathEscape(id)); err != nil {
+	if !e.page.TryLock() {
+		return Thread{}, ErrBusy
+	}
+	err := e.route("/c/" + id)
+	e.page.Unlock()
+	if err != nil {
 		return Thread{}, err
 	}
 	return e.Thread(id)
@@ -412,26 +428,73 @@ func (e *Engine) SetModel(slug string) {
 	e.mu.Unlock()
 }
 
-// New navigates to a new (or temporary) chat, with the chosen model.
+// New starts a new (or temporary) chat the way a user does: the app's
+// New chat button (or, with a chosen model, the app's route to a new
+// chat with that model), then its temporary chat switch as needed.
 func (e *Engine) New(temporary bool) error {
 	e.mu.Lock()
 	model := e.model
 	e.mu.Unlock()
-	return e.navigate(newChatURL(temporary, model))
+	if !e.page.TryLock() {
+		return ErrBusy
+	}
+	defer e.page.Unlock()
+	var err error
+	if model != "" {
+		err = e.route(newChatPath(model))
+	} else {
+		var raw json.RawMessage
+		if raw, err = e.c.eval(newChatJS, pageWait); err == nil {
+			if string(raw) == `"ok"` {
+				err = e.waitPath("/")
+			} else {
+				err = e.route("/")
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return e.setTemporary(temporary)
 }
 
-func newChatURL(temporary bool, model string) string {
-	q := url.Values{}
-	if model != "" {
-		q.Set("model", model)
+// setTemporary turns the app's temporary chat switch to on, using its
+// button (its label says what a click does).
+func (e *Engine) setTemporary(on bool) error {
+	b, err := e.waitButtons(10*time.Second, func(b map[string]bool) bool { return b[labelTempOn] || b[labelTempOff] }, labelTempOn, labelTempOff)
+	if err != nil {
+		return err
 	}
-	if temporary {
-		q.Set("temporary-chat", "true")
+	if !b {
+		return errors.New("ChatGPT shows no temporary chat switch")
 	}
-	if len(q) == 0 {
-		return "https://chatgpt.com/"
+	now, _ := e.buttons(labelTempOn, labelTempOff)
+	if now[labelTempOff] == on {
+		return nil
 	}
-	return "https://chatgpt.com/?" + q.Encode()
+	click, want := labelTempOn, labelTempOff
+	if !on {
+		click, want = labelTempOff, labelTempOn
+	}
+	if ok, err := e.click(click, 5*time.Second); err != nil || !ok {
+		if err == nil {
+			err = errors.New("could not switch the temporary chat")
+		}
+		return err
+	}
+	ok, err := e.waitButtons(10*time.Second, func(b map[string]bool) bool { return b[want] }, labelTempOn, labelTempOff)
+	if err == nil && !ok {
+		err = errors.New("the temporary chat did not switch")
+	}
+	return err
+}
+
+// newChatPath is the app's address of a new chat with a chosen model.
+func newChatPath(model string) string {
+	if model == "" {
+		return "/"
+	}
+	return "/?" + url.Values{"model": {model}}.Encode()
 }
 
 func (e *Engine) Models() ([]Model, error) {
@@ -510,6 +573,22 @@ func (e *Engine) onEvent(method string, params json.RawMessage) {
 		select {
 		case w.poke <- struct{}{}:
 		default:
+		}
+	case "Page.frameNavigated":
+		// A new document in the top frame that loadPage did not ask for.
+		var p struct {
+			Frame struct {
+				ParentID string `json:"parentId"`
+			} `json:"frame"`
+		}
+		if json.Unmarshal(params, &p) != nil || p.Frame.ParentID != "" {
+			return
+		}
+		e.mu.Lock()
+		w := e.loads
+		e.mu.Unlock()
+		if w == nil {
+			logf("page load: by the page itself")
 		}
 	case "Runtime.bindingCalled":
 		var p struct{ Name, Payload string }
@@ -651,11 +730,14 @@ func (p pump) run(out chan<- Event) {
 		convID  string
 		msgID   string
 		text    string
+		title   string
 		started bool
 		stopped = p.stopped
 		grace   <-chan time.Time
 	)
-	done := func() { emit(Event{Kind: "done", ConversationID: convID, MessageID: msgID, Text: text}, true) }
+	done := func() {
+		emit(Event{Kind: "done", ConversationID: convID, MessageID: msgID, Text: text, Title: title}, true)
+	}
 	fail := func(msg string) { emit(Event{Kind: "error", Err: errors.New(msg)}, true) }
 
 	silence := time.NewTimer(p.silence)
@@ -703,6 +785,9 @@ func (p pump) run(out chan<- Event) {
 					}
 					if u.MessageID != "" {
 						msgID = u.MessageID
+					}
+					if u.Title != "" {
+						title = u.Title
 					}
 					if u.Text != "" && u.Text != text {
 						text = u.Text

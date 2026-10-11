@@ -1,10 +1,10 @@
 package ui
 
 import (
-	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -140,8 +140,8 @@ func TestReopenAfterVoiceRetries(t *testing.T) {
 	if m.thread.Title != "Two plus two" || m.busy != pageIdle || m.reopen != "" || m.bad {
 		t.Fatalf("reopen: %q busy %v %q", m.thread.Title, m.busy, m.status)
 	}
-	if b.count("conversations 0 28") != before+1 {
-		t.Fatal("the list is read again after voice mode")
+	if b.count("conversations 0 28") != before || m.convs[0].ID != "c-voice" {
+		t.Fatal("after voice mode the chat goes to the top without a list request")
 	}
 	if strings.Contains(m.View(), "Inspected") {
 		t.Fatal("a raw CDP error is shown")
@@ -158,59 +158,83 @@ func TestReopenAfterVoiceRetries(t *testing.T) {
 	}
 }
 
-func TestReopenTakesTheTitleFromTheList(t *testing.T) {
+func TestReopenFetchesTheTitleOnce(t *testing.T) {
 	b := newSafe(0)
 	b.openTitle = "" // ChatGPT has not named it yet
 	m, _, _ := newTest(t, b)
 	m.startTalk()
 	drive(m, m.voiceStarted(voiceStartedMsg{ch: b.voiceCh}))
 	drive(m, m.voiceEvent(voiceEventMsg{ev: VoiceEvent{State: "ended", ConversationID: "c-voice"}, ok: true}))
-	if m.thread.ID != "c-voice" || m.thread.Title != "" {
+	if m.thread.ID != "c-voice" || m.thread.Title != "" || m.convs[0].ID != "c-voice" {
 		t.Fatalf("thread %q %q", m.thread.ID, m.thread.Title)
 	}
+	if !strings.Contains(m.View(), "New chat") {
+		t.Fatal("a chat without a title shows New chat")
+	}
 	b.mu.Lock()
-	b.convs = []Conversation{{ID: "c-voice", Title: "Simple addition"}}
+	b.titles = map[string]string{"c-voice": "Simple addition"}
 	b.mu.Unlock()
 	drive(m, func() tea.Msg { return titleCheckMsg{"c-voice"} })
-	if m.thread.Title != "Simple addition" || !strings.Contains(m.View(), "Simple addition") {
+	if m.thread.Title != "Simple addition" || m.convs[0].Title != "Simple addition" || !strings.Contains(m.View(), "Simple addition") {
 		t.Fatalf("title %q", m.thread.Title)
+	}
+	if b.count("title c-voice") != 1 || b.count("conversations 0 28") != 1 {
+		t.Fatalf("calls %v", b.calls)
+	}
+	// a named chat is not fetched again
+	drive(m, func() tea.Msg { return titleCheckMsg{"c-voice"} })
+	if b.count("title c-voice") != 1 {
+		t.Fatal("fetched twice")
 	}
 }
 
-func TestListErrorKeepsTheListAndRetries(t *testing.T) {
+func TestListErrorKeepsTheListAndBacksOff(t *testing.T) {
 	b := newSafe(5)
 	m, _, _ := newTest(t, b)
 	if len(m.convs) != 5 {
 		t.Fatalf("loaded %d", len(m.convs))
 	}
 	b.convsErr = ErrRateLimited
-	drive(m, m.loadConvs(0))
-	if len(m.convs) != 5 || !m.listRetry || m.status != "ChatGPT is limiting requests: the list will refresh in a minute" {
-		t.Fatalf("429: %d retry %v %q", len(m.convs), m.listRetry, m.status)
+	drive(m, m.requestList(true)) // within the gap: a slot is booked
+	if b.count("conversations failed") != 0 || !m.listSlot {
+		t.Fatal("the gate let a second request out at once")
 	}
-	// while a retry waits nothing else asks for the list
-	n := b.count("conversations failed")
-	drive(m, m.loadConvs(0))
-	drive(m, m.loadConvs(28))
-	if b.count("conversations failed") != n || m.loading {
-		t.Fatal("the list was asked again while a retry waits")
+	later(m, 61*time.Second)
+	slot(m)
+	if len(m.convs) != 5 || m.listFails != 1 || m.status != "ChatGPT is limiting requests: the list will refresh in a minute" {
+		t.Fatalf("429: %d fails %d %q", len(m.convs), m.listFails, m.status)
 	}
-	// the retry fails again: the wait grows
-	b.convsErr = errors.New("the browser engine stopped")
-	drive(m, func() tea.Msg { return listRetryMsg{0} })
-	if len(m.convs) != 5 || m.listFails != 2 || m.status != "Could not load the conversations: The browser engine stopped. Trying again in 60 s" {
-		t.Fatalf("second: %d %q", m.listFails, m.status)
+	// wishes while it waits are one
+	drive(m, m.requestList(true))
+	drive(m, m.requestList(false))
+	if b.count("conversations failed") != 1 {
+		t.Fatal("the list was asked again while waiting")
+	}
+	// then quietly 60 s, 120 s, 240 s
+	m.status = ""
+	for i, wait := range []time.Duration{60, 120, 240, 240} {
+		later(m, (wait-1)*time.Second)
+		slot(m)
+		if b.count("conversations failed") != i+1 {
+			t.Fatalf("asked before %d s passed", wait)
+		}
+		later(m, time.Second)
+		slot(m)
+		if b.count("conversations failed") != i+2 || m.status != "" {
+			t.Fatalf("after %d s: %d %q", wait, b.count("conversations failed"), m.status)
+		}
 	}
 	b.convsErr = nil
-	drive(m, func() tea.Msg { return listRetryMsg{0} })
-	if m.listRetry || m.listFails != 0 || len(m.convs) != 5 {
-		t.Fatalf("after: retry %v fails %d", m.listRetry, m.listFails)
+	later(m, 241*time.Second)
+	slot(m)
+	if m.listFails != 0 || len(m.convs) != 5 || b.count("conversations 0 28") != 2 {
+		t.Fatalf("after: fails %d %v", m.listFails, b.calls)
 	}
-	// an empty list on the first load stays empty without hammering, too
+	// an empty list on the first load: one request, no hammering
 	e := newSafe(0)
 	e.convsErr = ErrRateLimited
 	m2, _, _ := newTest(t, e)
-	if e.count("conversations failed") != 1 || !m2.listRetry {
+	if e.count("conversations failed") != 1 || !m2.listSlot {
 		t.Fatalf("first load: %d", e.count("conversations failed"))
 	}
 }

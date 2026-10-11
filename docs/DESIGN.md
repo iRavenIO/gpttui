@@ -36,10 +36,10 @@ linux/{amd64,arm64} and darwin/{amd64,arm64}.
   first `[contenteditable=true]` in the main form). Focus it, CDP
   `Input.insertText`, then click `button[aria-label="Send"]` (fallback
   `form button[type=submit]`). Enter by key event does NOT send.
-- Temporary chat: navigate to `https://chatgpt.com/?temporary-chat=true`.
-  Open a conversation: navigate to `https://chatgpt.com/c/<id>`. New chat:
-  `https://chatgpt.com/`. A chosen model adds `model=<slug>` to the new or
-  temporary chat's query.
+- Addresses: a temporary chat is `https://chatgpt.com/?temporary-chat=true`,
+  a conversation `https://chatgpt.com/c/<id>`, a new chat
+  `https://chatgpt.com/`. gpttui reaches them by the app's own navigation,
+  never by loading them (see "The page is never reloaded").
 - The answer: the page POSTs `/backend-api/f/conversation` and reads a
   server-sent-event stream. We wrap `window.fetch` (installed with
   `Page.addScriptToEvaluateOnNewDocument`), `tee()` the body for requests
@@ -76,6 +76,7 @@ gpttui/
   main.go          CLI dispatch and usage (like amtui main.go)
   engine/          Chrome for Testing setup + launch, CDP client, bridge JS, login
   stream/          SSE + delta v1 decoder (pure, no I/O)
+  listcache/       the conversation list saved on disk, shared by window and CLI
   ui/              Bubble Tea window
   docs/DESIGN.md   this file
   testdata/stream-v1.txt
@@ -116,8 +117,8 @@ func StartTab(ctx context.Context) (*Engine, error) // a command: a page of its 
 func (e *Engine) SignedIn() (bool, string /*email*/, error)
 func (e *Engine) Conversations(offset, limit int) ([]Conversation, error) // a full page: maybe more
 func (e *Engine) Thread(id string) (Thread, error)    // fetch only; the page stays
-func (e *Engine) Open(id string) (Thread, error)      // navigate to /c/<id> (so Send continues it) and fetch
-func (e *Engine) New(temporary bool) error            // navigate to a new (or temporary) chat, with the chosen model
+func (e *Engine) Open(id string) (Thread, error)      // show /c/<id> by the app's navigation (so Send continues it) and fetch
+func (e *Engine) New(temporary bool) error            // the app's New chat (and temporary chat switch), with the chosen model
 func (e *Engine) SetModel(slug string)                // model for the chats New opens
 func (e *Engine) Send(text string) (<-chan Event, error)
 func (e *Engine) Stop() error                         // click the stop button and end the pump (grace 3 s)
@@ -136,8 +137,9 @@ instead of cutting the answer off. The pump ends on: the decoder's done;
 `end` (with text: done, also after a stop or abort; without text: an
 error; a non-200 status: a refusal sentence); Stop plus 3 s without an
 `end` (done with the text so far); the CDP connection closing (error at
-once); 90 s of silence. Navigation waits for the new loader's `load`
-lifecycle event and returns `Page.navigate`'s errorText at once. Errors are plain sentences for the user. The
+once); 90 s of silence. The one page load (`loadPage`) waits for the new
+loader's `load` lifecycle event and returns `Page.navigate`'s errorText at
+once. Errors are plain sentences for the user. The
 bridge JS lives in one Go const like amtui's `bridgeJS` (`window.__gpt`), and
 every call is `Runtime.evaluate` with awaitPromise/returnByValue. Large
 binary results (audio) come back base64. The access token is never returned
@@ -212,7 +214,7 @@ gpttui                 the window
 gpttui login           sign in once (window closes itself when you are in)
 gpttui setup [--update]
 gpttui ask [--temp] [--chat ID] TEXT   send, print the answer as it streams (plain text)
-gpttui list [--json]   conversations
+gpttui list [--json]   conversations (the saved list when read < 60 s ago)
 gpttui show ID [--json]
 gpttui models [--json]
 gpttui stop            shut the hidden browser down
@@ -314,10 +316,9 @@ ChatGPT's own public share link (his choice).
   into `ErrPageChanged` (plain words), and the window tries the open after
   voice mode once more after 1.5 s.
 - A 429 to the list once left the sidebar empty with nothing said. The
-  window now keeps the list on any list error, says why, and loads it again
-  after 30 s, 60 s, then every 120 s (one retry waiting at a time; other
-  list loads wait for it). Other 429s (a thread, share) are one plain
-  sentence, no retry loop.
+  window keeps the list on any list error and says why once (see
+  "Conversation list" for the gate and backoff). Other 429s (a thread,
+  share) are one plain sentence, no retry loop.
 
 ### Engine (additions)
 
@@ -359,13 +360,15 @@ Microphone safety (a hidden browser must never keep a live microphone):
   VoiceEnd can cancel a start: before Start Voice is clicked VoiceStart
   returns `ErrVoiceCancelled`; after, the session ends it. VoiceEnd only
   signals and waits until the session is over (nothing running: nil).
-- One way to end the page's voice session, `endVoicePage`: click End Voice
-  until Start Voice is back with no End Voice or microphone button (held
-  500 ms); if that takes over 5 s, load the page again (a new document
-  ends WebRTC and the microphone); with the connection lost, a new one is
-  used; if even that fails, the browser is closed. Every way out of a
-  session runs it (end, connect timeout, lost page, a failed or timed out
-  Start Voice click, any error).
+- One way to end the page's voice session, `endVoicePage`, never by a
+  reload: click End Voice until the composer is back (Start Voice, or
+  Dictate when the composer holds text) with no End Voice or microphone
+  button (held 500 ms); if that takes over 5 s, click Turn off microphone,
+  press Escape and click End Voice for 5 s more; with the connection lost,
+  a new one to the same page is used. Only when all that fails (or the
+  page cannot be reached) is the browser closed, so no microphone is left
+  on. Every way out of a session runs it (end, connect timeout, lost page,
+  a failed or timed out Start Voice click, any error).
 - "Ended" by the page itself: Start Voice back, or End Voice missing from
   two snapshots at least 500 ms apart and from a direct read.
 - The page lock is released before the last event, so the window can open
@@ -378,7 +381,8 @@ Microphone safety (a hidden browser must never keep a live microphone):
 - Dictation is idle, starting or on; DictateStop refuses while starting.
   When Stop dictation cannot be clicked (or the words never land), it
   clicks Cancel dictation, waits for Dictate, empties the composer; if
-  Dictate does not come back the page is loaded again.
+  Dictate does not come back it presses Escape and clicks Cancel dictation
+  once more; if that fails too the browser is closed (never a reload).
 - Quitting closes the browser; one still up 5 s after Browser.close is
   killed (the process group gpttui started, and every process whose
   command line names the gpttui profile).
@@ -418,12 +422,114 @@ the conversation it made (`GPTTUI_LIVE_KEEP=1` keeps it).
   or Esc end. An end asked before VoiceStart answered is asked again once
   the channel is there. When it ends the conversation is opened again (one
   more try after 1.5 s if the page was changing its address or busy) so
-  the transcript stays; a chat with no title yet takes it from the list
-  (read again after 10 s if needed).
+  the transcript stays, and the chat goes to the top of the list without a
+  list request; a chat with no title yet shows "New chat" and gets its
+  title from one fetch of that conversation 5 s later.
 - `S` needs one deliberate `y`: a single key, not pasted, not part of keys
   that came together (the fast-key splitter stops at the question and
   never splits pasted text).
 - Settings unchanged; read aloud stays `chatgpt|susu`.
+
+## The page is never reloaded (2026-10-11)
+
+The owner's rule: gpttui never refreshes or reloads the chatgpt.com page.
+A page load makes the web app fetch its data again, ends a voice session,
+and is not how a person uses the site.
+
+- `loadPage` in the engine is the one place that loads a document, and it
+  runs once per page, when it is opened: the hidden browser starts on
+  about:blank, and the window (`Start`, "the window's page") and every
+  command (`StartTab`, "a page for one command") open a chatgpt.com tab of
+  their own, so no one ever uses (or closes) another's page. Every load is logged in gpttui.log as
+  `page load: <reason>`; a top-frame document the engine did not ask for
+  is logged as `page load: by the page itself`. A test fails when
+  `Page.navigate` appears outside `loadPage`, or `Page.reload`,
+  `location.reload/assign/replace` or an assignment to `location.href`
+  appears anywhere.
+- Open: `route("/c/<id>")` clicks the app's own sidebar link
+  `a[href="/c/<id>"]` when one is shown, else `history.pushState` plus a
+  `popstate` event (the app's router takes it), then waits for the path
+  and the composer.
+- New chat: the app's `New chat` button (a hidden one in the collapsed
+  sidebar is skipped; without any, the route to `/`). With a chosen
+  model: the route to `/?model=<slug>`. Then the temporary chat switch.
+- Voice mode and dictation end by the page's own buttons; the last resort
+  is closing the browser, never a reload (see Microphone safety).
+
+Facts measured live on 2026-10-11 (own tab, Network domain, a marker
+`window.__gptKeep` set after the one load):
+- Clicking `New chat`, the sidebar link, pushState plus popstate, and
+  `Temporary chat` all change the route in the same document
+  (`Page.navigatedWithinDocument`, no `frameNavigated`, the marker stays).
+  A conversation opened by pushState shows its turns, and a Send there
+  continues that conversation.
+- Opening a conversation makes the app fetch
+  `GET /backend-api/conversations/<id>?num_turns=...` by itself (that one
+  conversation, not the list).
+- `New chat` buttons: two in the sidebar (one 0x0 when collapsed), two in
+  `main`; use the first shown and enabled one. From a temporary chat it
+  gives a normal new chat.
+- The temporary chat switch is a button outside the sidebar labelled
+  `Temporary chat`; when on, it is `Turn off temporary chat` and the
+  address gets `?temporary-chat=true`.
+- The router takes query parameters on popstate (`/?temporary-chat=true`
+  turned the switch on). `/?model=<slug>` is taken without a reload, but
+  the app drops the parameter from the address at once, and there is no
+  model menu in the header any more; whether the model is applied was
+  not checked by a send (ASSUMPTION).
+- The live check of the engine (`Open`, `New(true)`, `New(false)`,
+  `Open` again, `New` with a model, `New(true)`) logged exactly one
+  `page load: a page for one command` and kept the marker throughout.
+
+## Conversation list (2026-10-11)
+
+ChatGPT limits `GET /backend-api/conversations` hard (HTTP 429 for a
+minute or more; the numbers are not published). gpttui asks it as seldom
+as it can.
+
+Facts measured live on 2026-10-11:
+- A new chat's title comes in the answer stream: `data:
+  {"type":"title_generation","title":"...","conversation_id":"..."}`,
+  before `message_stream_complete`. `stream.Update.Title` carries it and
+  the engine puts it on the `done` Event (`Event.Title`).
+- The page's user websocket (`wss://ws.chatgpt.com/.../ws/user/...`, a few
+  connects at load) carried no title for our chat; it sent
+  `voice-conversation-commit` messages and frames we did not decode.
+- The web app in the hidden browser does not ask for the list by itself:
+  a new tab's page load and 2 minutes idle made no list request (it does
+  ask `/backend-api/wham/usage` about once a minute and
+  `/backend-api/wham/tasks/list` once). Requests were told apart by the
+  initiator stack (the page's scripts have URLs; our bridge's evaluated
+  code has none). Requests from a worker would not show there.
+
+Behaviour:
+- No list request after an answer, after voice mode, or for a title. The
+  window changes the list itself: the chat goes to the top (pinned ones
+  stay above) with its time set to now; a new chat is put in on top. Its
+  title is the stream's `title_generation`; when the stream had none, the
+  chat shows "New chat" and that one conversation is fetched once 5 s
+  later (`Backend.Title`, `GET /backend-api/conversation/<id>`).
+- One gate in the window (`requestList`) is the only way to the list: at
+  most one request per 60 s (`listcache.Gap`). Wishes made meanwhile
+  (start, `:reload`, paging) are kept and served in the next slot, the
+  first page before the next page. `:reload` says when the list will
+  refresh.
+- On an error the list stays, one plain sentence is said (for a 429:
+  "ChatGPT is limiting requests: the list will refresh in a minute"),
+  and the same page is wished again after 60 s, 120 s, then every 240 s,
+  quietly.
+- Disk cache `<data>/conversations.json` (0600, written in one step): ids,
+  titles, times, pinned, whether there is more, and when the list was last
+  read from ChatGPT. Saved after every change. The window shows it at once
+  at start; the gate counts from the time it was read, so the start makes
+  one request at once, or when the minute since that read is over.
+- `gpttui list` prints the cache when it was read less than 60 s ago
+  (the browser is not started); otherwise it makes one request (100
+  items) and saves it. On a 429 it prints the cache with a note on stderr
+  that it may be out of date.
+- Every list request is logged in gpttui.log: `list request offset N:
+  200`, `... 429` or `... failed: <why>`. Commands log to the same file
+  (`start <version>: gpttui <command>`).
 
 ## Out of scope
 

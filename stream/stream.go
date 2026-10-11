@@ -13,6 +13,9 @@ type Update struct {
 	ConversationID, MessageID string
 	Text                      string // assistant answer text so far
 	Done                      bool   // [DONE] or message_stream_complete seen
+	// Title is the new chat's title, set once when the stream names it
+	// (event title_generation, sent before message_stream_complete).
+	Title string
 }
 
 // Decoder turns raw stream bytes into Updates. Not safe for concurrent use.
@@ -50,6 +53,7 @@ func New() *Decoder { return &Decoder{} }
 type envelope struct {
 	Type           string          `json:"type"`
 	ConversationID string          `json:"conversation_id"`
+	Title          string          `json:"title"`
 	P              *string         `json:"p"`
 	O              *string         `json:"o"`
 	V              json.RawMessage `json:"v"`
@@ -117,8 +121,13 @@ func (d *Decoder) line(line string, out []Update) []Update {
 		d.convID = env.ConversationID
 	}
 	if env.Type != "" {
-		if env.Type == "message_stream_complete" {
+		switch env.Type {
+		case "message_stream_complete":
 			return d.finish(out)
+		case "title_generation":
+			if t := strings.TrimSpace(env.Title); t != "" {
+				out = append(out, Update{ConversationID: d.convID, MessageID: d.emittedID, Text: d.emittedText, Title: t})
+			}
 		}
 		return out
 	}

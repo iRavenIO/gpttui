@@ -39,6 +39,7 @@ type Event struct {
 	Kind                      string // "start" | "delta" | "done" | "error"
 	ConversationID, MessageID string
 	Text                      string
+	Title                     string // the new chat's title, on "done" when the stream named it
 	Err                       error
 }
 
@@ -47,6 +48,8 @@ type Backend interface {
 	// Conversations returns one page; a full page means there may be more.
 	Conversations(offset, limit int) ([]Conversation, error)
 	Open(id string) (Thread, error)
+	// Title fetches that one conversation (never the list) for its title.
+	Title(id string) (string, error)
 	New(temporary bool) error
 	Send(text string) (<-chan Event, error)
 	Stop() error
@@ -69,6 +72,7 @@ type Options struct {
 	Voice       string          // ChatGPT's read aloud voice ("" means the account's)
 	Model       string          // the model shown in the status line at start
 	HistoryPath string          // the ":" line's history ("" keeps none)
+	CachePath   string          // the list saved on disk ("" keeps none)
 	Quit        <-chan struct{} // closing it closes the window (a closed terminal)
 	// Log records what happens (normal-mode keys, the status line), never
 	// typed text; nil logs nothing.

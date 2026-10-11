@@ -21,8 +21,19 @@ func TestPump(t *testing.T) {
 		dead    bool // close dead after the messages
 		kind    string
 		text    string
+		title   string
 		errPart string
 	}{
+		{
+			name: "the title comes with done",
+			msgs: []hookMsg{
+				{K: "start", I: 1, U: answerURL, M: "POST", S: 200},
+				chunk(1, "hello"),
+				{K: "chunk", I: 1, D: "data: {\"type\":\"title_generation\",\"title\":\"Hello\",\"conversation_id\":\"c1\"}\n"},
+				{K: "chunk", I: 1, D: "data: {\"type\":\"message_stream_complete\",\"conversation_id\":\"c1\"}\n"},
+			},
+			kind: "done", text: "hello", title: "Hello",
+		},
 		{
 			name: "wrong stream first",
 			msgs: []hookMsg{
@@ -130,6 +141,9 @@ func TestPump(t *testing.T) {
 			if c.kind == "done" && last.Text != c.text {
 				t.Fatalf("text %q, want %q", last.Text, c.text)
 			}
+			if last.Title != c.title {
+				t.Fatalf("title %q, want %q", last.Title, c.title)
+			}
 			if c.errPart != "" && (last.Err == nil || !strings.Contains(last.Err.Error(), c.errPart)) {
 				t.Fatalf("error %v, want %q in it", last.Err, c.errPart)
 			}
@@ -148,16 +162,15 @@ func TestPumpSilence(t *testing.T) {
 	}
 }
 
-func TestNewChatURL(t *testing.T) {
-	cases := map[[2]string]string{
-		{"", ""}:         "https://chatgpt.com/",
-		{"t", ""}:        "https://chatgpt.com/?temporary-chat=true",
-		{"", "gpt-6"}:    "https://chatgpt.com/?model=gpt-6",
-		{"t", "o3 mini"}: "https://chatgpt.com/?model=o3+mini&temporary-chat=true",
+func TestNewChatPath(t *testing.T) {
+	cases := map[string]string{
+		"":        "/",
+		"gpt-6":   "/?model=gpt-6",
+		"o3 mini": "/?model=o3+mini",
 	}
 	for in, want := range cases {
-		if got := newChatURL(in[0] == "t", in[1]); got != want {
-			t.Errorf("%v: got %s", in, got)
+		if got := newChatPath(in); got != want {
+			t.Errorf("%q: got %s", in, got)
 		}
 	}
 }

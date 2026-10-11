@@ -189,8 +189,6 @@ func (m *window) finishTalk(err error) tea.Cmd {
 	if id != "" {
 		m.reopen, m.reopenTry = id, true
 		cmds = append(cmds, m.open(id))
-	} else {
-		cmds = append(cmds, m.loadConvs(0))
 	}
 	return tea.Batch(cmds...)
 }

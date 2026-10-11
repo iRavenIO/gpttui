@@ -37,8 +37,8 @@ var (
 	voiceFetchEvery = 1500 * time.Millisecond
 	// voiceSaved is how long a new chat may take to get its id after the end.
 	voiceSaved = 15 * time.Second
-	// voiceEndWait is how long End Voice may take before the page is loaded
-	// again to end the session for sure.
+	// voiceEndWait is how long End Voice may take before the next, firmer
+	// step (the page is never loaded again; see endVoicePage).
 	voiceEndWait = 5 * time.Second
 	// endConfirm is how long "ended" must hold before it counts: the page
 	// redraws its buttons and may drop End Voice for a moment.
@@ -122,10 +122,11 @@ func voiceState(buttons []string) string {
 	return "connecting"
 }
 
-// voiceOver says the page holds no voice session: Start Voice is back and
-// no End Voice or microphone button is left.
+// voiceOver says the page holds no voice session: no End Voice or
+// microphone button is left, and the composer is back (Start Voice, or
+// Dictate when text in the composer shows Send instead of Start Voice).
 func voiceOver(b map[string]bool) bool {
-	return b[labelStartVoice] && !b[labelEndVoice] && !b[labelMicOff] && !b[labelMicOn]
+	return (b[labelStartVoice] || b[labelDictate]) && !b[labelEndVoice] && !b[labelMicOff] && !b[labelMicOn]
 }
 
 // parseVoiceTurns turns the page's blocks into turns. The role attribute
@@ -234,7 +235,7 @@ func (e *Engine) VoiceStart() (<-chan VoiceEvent, error) {
 	// may have been clicked, the page's session is torn down first.
 	fail := func(err error, clicked bool) (<-chan VoiceEvent, error) {
 		if clicked {
-			e.endVoicePage(convID)
+			e.endVoicePage()
 		}
 		release()
 		close(s.done)
@@ -283,7 +284,7 @@ func (e *Engine) VoiceStart() (<-chan VoiceEvent, error) {
 		v := voiceRun{e: e, s: s, out: out, convID: convID, pageFrom: pageFrom, savedFrom: savedFrom, state: "connecting"}
 		err := v.follow()
 		// Every way out ends the page's session for sure.
-		e.endVoicePage(v.convID)
+		e.endVoicePage()
 		v.finish()
 		// The page is free before the last event, so the caller can open
 		// the conversation as soon as it sees it.
@@ -484,13 +485,43 @@ func hasLabel(list []string, label string) bool {
 }
 
 // endVoicePage ends the page's voice session for sure, the one way it is
-// ended: it clicks End Voice until the page is back to Start Voice (seen
-// for endConfirm); if that does not happen within voiceEndWait it loads
-// the page again, which ends WebRTC and the microphone with the document.
-func (e *Engine) endVoicePage(convID string) {
+// ended, without ever loading the page again: it clicks End Voice until
+// the page is back to Start Voice (seen for endConfirm). If that does not
+// happen within voiceEndWait, it turns the microphone off with the page's
+// own button, presses Escape and clicks End Voice again for one more
+// voiceEndWait. A lost connection is replaced by a new one to the same
+// page. Only when all that fails is the browser closed, so no microphone
+// is ever left on.
+func (e *Engine) endVoicePage() {
+	c := e.c
+	if c.isDead() {
+		nc, err := dial(c.url)
+		if err != nil {
+			logf("voice mode: the page cannot be reached; closing the browser")
+			shutBrowser()
+			return
+		}
+		defer nc.close()
+		c = nc
+	}
+	if endVoiceOn(c) {
+		return
+	}
+	c.eval(clickJS(labelMicOff), pageWait)
+	pressEscape(c)
+	if endVoiceOn(c) {
+		return
+	}
+	logf("voice mode did not end on the page; closing the browser")
+	shutBrowser()
+}
+
+// endVoiceOn clicks End Voice on the page behind c until the session is
+// over (true), for at most voiceEndWait.
+func endVoiceOn(c *cdp) bool {
 	var overSince time.Time
-	for deadline := time.Now().Add(voiceEndWait); time.Now().Before(deadline) && !e.c.isDead(); time.Sleep(buttonPoll) {
-		b, err := e.buttons(voiceButtons...)
+	for deadline := time.Now().Add(voiceEndWait); time.Now().Before(deadline) && !c.isDead(); time.Sleep(buttonPoll) {
+		b, err := buttonsOn(c, append([]string{labelDictate}, voiceButtons...)...)
 		if err != nil {
 			overSince = time.Time{}
 			continue
@@ -499,50 +530,28 @@ func (e *Engine) endVoicePage(convID string) {
 			if overSince.IsZero() {
 				overSince = time.Now()
 			} else if time.Since(overSince) >= endConfirm {
-				return
+				return true
 			}
 			continue
 		}
 		overSince = time.Time{}
 		if b[labelEndVoice] {
-			e.c.eval(clickJS(labelEndVoice), pageWait)
+			c.eval(clickJS(labelEndVoice), pageWait)
 		}
 	}
-	// The conversation when its id is known, else a new chat.
-	u := "https://chatgpt.com/"
-	if validID(convID) {
-		u += "c/" + convID
-	}
-	e.resetPage(u)
+	return false
 }
 
-// shutBrowser is the last resort of resetPage; tests replace it, so they
-// never touch a real browser.
+// pressEscape presses Escape in the page, as a user closing a panel does.
+func pressEscape(c *cdp) {
+	for _, typ := range []string{"keyDown", "keyUp"} {
+		c.call("Input.dispatchKeyEvent", map[string]any{"type": typ, "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27}, pageWait)
+	}
+}
+
+// shutBrowser is the last resort when the page will not end voice mode or
+// dictation; tests replace it, so they never touch a real browser.
 var shutBrowser = closeBrowser
-
-// resetPage loads u in the page: a new document keeps no microphone or
-// WebRTC of the old one. When the connection to the page is gone it uses a
-// new one; when that fails too it closes the browser, so no microphone is
-// left on.
-func (e *Engine) resetPage(u string) {
-	c := e.c
-	if c.isDead() {
-		nc, err := dial(c.url)
-		if err != nil {
-			shutBrowser()
-			return
-		}
-		defer nc.close()
-		c = nc
-	}
-	if _, err := c.call("Page.navigate", map[string]any{"url": u}, 15*time.Second); err != nil {
-		shutBrowser()
-		return
-	}
-	if c == e.c {
-		e.waitReady()
-	}
-}
 
 // VoiceMute turns the microphone off (muted) or on again, and returns once
 // the page shows it.

@@ -25,6 +25,9 @@ type fakeBackend struct {
 	answer   string
 	speakErr error
 	sendErr  error
+	sendConv string            // the conversation Send answers in ("" is c-new)
+	title    string            // the title the answer stream brings
+	titles   map[string]string // what Title fetches
 }
 
 func (f *fakeBackend) log(s string) {
@@ -50,6 +53,13 @@ func (f *fakeBackend) Open(id string) (Thread, error) {
 	}}, nil
 }
 
+func (f *fakeBackend) Title(id string) (string, error) {
+	f.log("title " + id)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.titles[id], nil
+}
+
 func (f *fakeBackend) New(temporary bool) error {
 	f.log(fmt.Sprintf("new %v", temporary))
 	return nil
@@ -61,13 +71,14 @@ func (f *fakeBackend) Send(text string) (<-chan Event, error) {
 		return nil, f.sendErr
 	}
 	answer := firstOf(f.answer, cannedAnswer)
+	conv, title := firstOf(f.sendConv, "c-new"), f.title
 	ch := make(chan Event, 8)
 	go func() {
 		defer close(ch)
-		ch <- Event{Kind: "start", ConversationID: "c-new", MessageID: "m-new"}
-		ch <- Event{Kind: "delta", ConversationID: "c-new", MessageID: "m-new", Text: answer[:10]}
-		ch <- Event{Kind: "delta", ConversationID: "c-new", MessageID: "m-new", Text: answer[:30]}
-		ch <- Event{Kind: "done", ConversationID: "c-new", MessageID: "m-new", Text: answer}
+		ch <- Event{Kind: "start", ConversationID: conv, MessageID: "m-new"}
+		ch <- Event{Kind: "delta", ConversationID: conv, MessageID: "m-new", Text: answer[:10]}
+		ch <- Event{Kind: "delta", ConversationID: conv, MessageID: "m-new", Text: answer[:30]}
+		ch <- Event{Kind: "done", ConversationID: conv, MessageID: "m-new", Text: answer, Title: title}
 	}()
 	return ch, nil
 }
@@ -157,7 +168,12 @@ func (s *fakeSystem) Remove(path string) {
 
 func newTest(t *testing.T, b Backend) (*window, *fakeSystem, *[]string) {
 	t.Helper()
-	m := newWindow(b, Options{HistoryPath: ""}, palette{Theme: tk.Theme{Dark: true}}, tk.ColorsOff)
+	return newTestWith(t, b, Options{})
+}
+
+func newTestWith(t *testing.T, b Backend, opts Options) (*window, *fakeSystem, *[]string) {
+	t.Helper()
+	m := newWindow(b, opts, palette{Theme: tk.Theme{Dark: true}}, tk.ColorsOff)
 	m.frameEvery = time.Hour // drive leaves the animation out
 	sys := &fakeSystem{have: map[string]bool{}}
 	m.sys = sys
@@ -224,6 +240,18 @@ func keyMsg(k string) tea.KeyMsg {
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
 }
 
+// later moves the window's clock on by d.
+func later(m *window, d time.Duration) {
+	at := m.now().Add(d)
+	m.now = func() time.Time { return at }
+}
+
+// slot fires the list gate's booked tick.
+func slot(m *window) {
+	gen := m.listGen
+	drive(m, func() tea.Msg { return listSlotMsg{gen} })
+}
+
 func typeText(m *window, s string) {
 	for _, r := range s {
 		keys(m, string(r))
@@ -272,15 +300,15 @@ func TestSendStreamDone(t *testing.T) {
 	if m.ta.Value() != "" {
 		t.Fatal("composer not cleared")
 	}
-	// the list is loaded again so the new chat shows
+	// the new chat shows at the top without a list request
 	n := 0
 	for _, c := range b.calls {
-		if strings.HasPrefix(c, "conversations 0") {
+		if strings.HasPrefix(c, "conversations") {
 			n++
 		}
 	}
-	if n < 2 {
-		t.Fatalf("conversations not reloaded: %v", b.calls)
+	if n != 1 || len(m.convs) == 0 || m.convs[0].ID != "c-new" {
+		t.Fatalf("list after the answer: %v", b.calls)
 	}
 	view := m.View()
 	for _, want := range []string{"You", "write", "ChatGPT", "Here is a poem", " 1 ", " 2 ", "me@example.com"} {
@@ -461,11 +489,19 @@ func TestLoadMoreAtTheEnd(t *testing.T) {
 	if len(m.convs) != 28 {
 		t.Fatalf("first page %d", len(m.convs))
 	}
+	// the next page waits for the gate's next slot
 	keys(m, "G")
+	if len(m.convs) != 28 || b.has("conversations 28 28") || !m.listSlot {
+		t.Fatalf("more went past the gate: %d %v", len(m.convs), b.calls)
+	}
+	later(m, 61*time.Second)
+	slot(m)
 	if len(m.convs) != 56 || !b.has("conversations 28 28") {
 		t.Fatalf("more not loaded: %d %v", len(m.convs), b.calls)
 	}
 	keys(m, "G")
+	later(m, 61*time.Second)
+	slot(m)
 	if len(m.convs) != 60 {
 		t.Fatalf("all: %d", len(m.convs))
 	}
@@ -839,7 +875,11 @@ func TestListCountIsLoaded(t *testing.T) {
 	if got := m.listCount(); got != "28+" {
 		t.Fatalf("first page: %q", got)
 	}
-	keys(m, "G", "G")
+	for range 2 {
+		keys(m, "G")
+		later(m, 61*time.Second)
+		slot(m)
+	}
 	if got := m.listCount(); got != "60" || len(m.convs) != 60 {
 		t.Fatalf("all: %q", got)
 	}

@@ -23,7 +23,7 @@ const usage = `gpttui: ChatGPT in the terminal
   gpttui setup [--update]  get the browser engine now (done by itself on the first run)
   gpttui ask [--temp] [--chat ID] TEXT
                            send TEXT and print the answer as it arrives
-  gpttui list [--json]     conversations, newest first
+  gpttui list [--json]     conversations, newest first (saved list if read < 1 min ago)
   gpttui show ID [--json]  one conversation
   gpttui models [--json]   the models this account can use
   gpttui share ID [--json] make a public link to a conversation (anyone with it can read it)
@@ -107,8 +107,18 @@ func login() error {
 // kill or a closed terminal stop a running answer and clean up the same
 // way, then exit with 130.
 func withEngine(fn func(e *engine.Engine) error) {
-	if err := engine.Setup(false, printProgress); err != nil {
+	if err := inEngine(fn); err != nil {
 		fail(err)
+	}
+}
+
+// inEngine is withEngine that returns the error instead of exiting.
+func inEngine(fn func(e *engine.Engine) error) error {
+	if len(os.Args) > 1 {
+		openLog(os.Args[1])
+	}
+	if err := engine.Setup(false, printProgress); err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
@@ -144,9 +154,7 @@ func withEngine(fn func(e *engine.Engine) error) {
 	select {
 	case err := <-done:
 		cleanup(cur)
-		if err != nil {
-			fail(err)
-		}
+		return err
 	case <-ctx.Done():
 		mu.Lock()
 		e := cur
@@ -166,6 +174,7 @@ func withEngine(fn func(e *engine.Engine) error) {
 		cleanup(e)
 		os.Exit(130)
 	}
+	return nil
 }
 
 func signedIn(e *engine.Engine) error {
@@ -246,19 +255,21 @@ func printJSON(v any) error {
 
 func list(args []string) {
 	_, asJSON := jsonFlag("list", args)
-	withEngine(func(e *engine.Engine) error {
-		convs, err := e.Conversations(0, 100)
-		if err != nil {
-			return err
-		}
-		if *asJSON {
-			return printJSON(convs)
-		}
-		for _, c := range convs {
-			fmt.Printf("%s  %s  %s\n", c.ID, c.Updated.Local().Format("2006-01-02 15:04"), c.Title)
-		}
-		return nil
+	convs, err := cliList(cachePath(), time.Now(), func(use func(lister) error) error {
+		return inEngine(func(e *engine.Engine) error { return use(e) })
 	})
+	if err != nil {
+		fail(err)
+	}
+	if *asJSON {
+		if err := printJSON(convs); err != nil {
+			fail(err)
+		}
+		return
+	}
+	for _, c := range convs {
+		fmt.Printf("%s  %s  %s\n", c.ID, c.Updated.Local().Format("2006-01-02 15:04"), c.Title)
+	}
 }
 
 func show(args []string) {
