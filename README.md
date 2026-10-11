@@ -18,6 +18,8 @@ gpttui ask [--temp] [--chat ID] TEXT
 gpttui list [--json]     conversations, newest first
 gpttui show ID [--json]  one conversation
 gpttui models [--json]   the models this account can use
+gpttui share ID [--json] make a public link to a conversation (anyone with it can read it)
+gpttui unshare SHARE_ID  remove a link made by share
 gpttui stop              shut the hidden browser down
 gpttui version
 ```
@@ -34,7 +36,31 @@ Keys: `j` `k` move, `gg` `G`, `h` `l` or Tab between panels, Enter opens,
 history), `y` copies the answer, `Y` its last code block, `2y` code block 2,
 `r` reads the answer aloud (again stops it), `s` stops the answer, `:` the
 command line (`:new`, `:temp`, `:open`, `:model`, `:voice`, `:copy`,
-`:read`, `:quit`), `?` every key, `q` quits.
+`:read`, `:share`, `:unshare`, `:dictate`, `:talk`, `:quit`), `?` every
+key, `q` quits.
+
+Under the selected answer a row shows what you can do with it: `y` Copy,
+`S` Share, `r` Read aloud and `1y` `2y` for its code blocks. The mouse can
+click them too.
+
+- `S` shares the conversation with ChatGPT's public link. It asks first
+  ("Make a public link anyone can open? y/n"), then copies the link.
+  `:unshare` removes the last link made in the window. Temporary chats
+  cannot be shared.
+- `d` dictates (Ctrl+D in the message box): speak, press `d` again, and the
+  words are put into the message box to edit and send.
+- `v` starts voice mode: you talk with ChatGPT out loud and the
+  conversation is written down as you go. `m` mutes your microphone, `v` or
+  Esc ends it, and the conversation then opens with everything that was
+  said. Voice mode works in normal chats; on a temporary chat a new normal
+  chat is started first.
+
+The microphone is on only while dictation or voice mode runs, and both end
+for sure when they stop or fail: if ChatGPT's page does not end them, gpttui
+loads the page again (and closes the browser as a last resort). Quitting
+gpttui closes the hidden browser. On macOS the terminal app you run gpttui
+in needs microphone permission: System Settings > Privacy & Security >
+Microphone.
 
 ## Settings
 

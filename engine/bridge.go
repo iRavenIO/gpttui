@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -24,12 +25,18 @@ async function sess(force){
   const j=await r.json();
   tok=j.accessToken||null;mail=(j.user&&j.user.email)||'';exp=Date.now()+300000;
 }
-async function api(path){
+const okMethod=new Set(['GET','POST','PATCH','DELETE']);
+async function api(path,method,body){
+  method=method||'GET';
+  if(typeof path!=='string'||!path.startsWith('/backend-api/')||/\.\.|%2e|\\/i.test(path))throw new Error('refused request: only ChatGPT backend paths');
+  if(!okMethod.has(method))throw new Error('refused request: method '+method);
   await sess(false);
   if(!tok)throw new Error('not signed in');
-  let r=await fetch(path,{credentials:'include',headers:{Authorization:'Bearer '+tok}});
-  if(r.status===401){await sess(true);if(!tok)throw new Error('not signed in');
-    r=await fetch(path,{credentials:'include',headers:{Authorization:'Bearer '+tok}})}
+  const go=()=>{const o={method,credentials:'include',headers:{Authorization:'Bearer '+tok}};
+    if(body!=null){o.headers['Content-Type']='application/json';o.body=body}
+    return fetch(path,o)};
+  let r=await go();
+  if(r.status===401){await sess(true);if(!tok)throw new Error('not signed in');r=await go()}
   if(!r.ok)throw new Error('ChatGPT answered HTTP '+r.status+' for '+path.split('?')[0].replace(/[0-9a-f-]{30,}/g,'ID'));
   return r;
 }
@@ -38,6 +45,7 @@ window.__gpt={
   conversations:async(offset,limit)=>(await api('/backend-api/conversations?offset='+offset+'&limit='+limit+'&order=updated')).text(),
   conversation:async(id)=>(await api('/backend-api/conversation/'+encodeURIComponent(id))).text(),
   models:async()=>(await api('/backend-api/models')).text(),
+  request:async(method,path,body)=>(await api(path,method,body)).text(),
   synthesize:async(cid,mid,voice)=>{
     const r=await api('/backend-api/synthesize?message_id='+encodeURIComponent(mid)+'&conversation_id='+encodeURIComponent(cid)+'&voice='+encodeURIComponent(voice)+'&format=aac');
     const b=new Uint8Array(await r.arrayBuffer());let s='';
@@ -58,3 +66,85 @@ const clickSendJS = `(()=>{const b=document.querySelector('button[aria-label="Se
 
 // clickStopJS clicks the stop button while an answer streams.
 const clickStopJS = `(()=>{const b=document.querySelector('[data-testid="stop-button"]')||document.querySelector('button[aria-label*="Stop"]');if(!b)return false;b.click();return true})()`
+
+// Labels of the page's buttons that dictation and voice mode use (measured
+// live 2026-10-11).
+const (
+	labelDictate         = "Dictate"
+	labelStopDictation   = "Stop dictation" // puts the words into the composer
+	labelCancelDictation = "Cancel dictation"
+	labelStartVoice      = "Start Voice" // only on normal chats with an empty composer
+	labelEndVoice        = "End Voice"
+	labelMicOff          = "Turn off microphone" // shown while the mic is on
+	labelMicOn           = "Turn on microphone"  // shown while muted (and while connecting)
+)
+
+// composerJS finds the composer (a ProseMirror contenteditable in the form).
+const composerJS = `(document.querySelector('form [contenteditable="true"]')||document.querySelector('#prompt-textarea[contenteditable="true"]')||document.querySelector('.ProseMirror[contenteditable="true"]'))`
+
+// clearComposerJS empties the composer. ChatGPT keeps a draft per chat, and
+// Start Voice is only shown while the composer is empty.
+const clearComposerJS = `(()=>{const c=` + composerJS + `;if(!c)return false;c.focus();document.execCommand('selectAll');document.execCommand('delete');return true})()`
+
+// composerTextJS reads the composer's text.
+const composerTextJS = `(()=>{const c=` + composerJS + `;return c?c.innerText:''})()`
+
+// clickJS clicks the button with this aria-label (outside the sidebar).
+// It answers "ok", "disabled" or "none".
+func clickJS(label string) string {
+	return `(()=>{const b=[...document.querySelectorAll('button[aria-label=` + strconv.Quote(label) + `]')].find(b=>!b.closest('nav'));if(!b)return 'none';if(b.disabled)return 'disabled';b.click();return 'ok'})()`
+}
+
+// presentJS is the list of labels in the Set want that are on buttons
+// outside the sidebar now. Only these labels leave the page, never a
+// conversation title. buttonsJS and voiceJS both use it.
+const presentJS = `[...new Set([...document.querySelectorAll('button[aria-label]')].filter(b=>!b.closest('nav')).map(b=>b.getAttribute('aria-label')).filter(l=>want.has(l)))]`
+
+// buttonsJS lists which of the labels are on buttons now (as a JSON array
+// string).
+func buttonsJS(labels ...string) string {
+	q, _ := json.Marshal(labels)
+	return `(()=>{const want=new Set(` + string(q) + `);return JSON.stringify(` + presentJS + `)})()`
+}
+
+// pageJS describes where the page is: its path, address and whether it is
+// a temporary chat.
+const pageJS = `JSON.stringify({p:location.pathname,h:location.href,temp:new URLSearchParams(location.search).get('temporary-chat')==='true'})`
+
+// voiceJS watches the page during voice mode and emits {k:'voice'} through
+// __gptEmit, debounced 150 ms: the path, which voice buttons are present
+// (b), and each "You said:" / "ChatGPT said:" unit (u: label, role
+// attribute, its text with the label). Unchanged snapshots are not sent,
+// but every 3 s one is, so Go notices a page that lost the observer.
+var voiceJS = strings.Replace(strings.Replace(`(()=>{if(window.__gptVoice)window.__gptVoice.off();
+const emit=o=>{try{__gptEmit(JSON.stringify(o))}catch(e){}};
+const want=new Set(VOICE_LABELS);
+let last='',timer=0;
+const snap=()=>{timer=0;
+ const b=PRESENT;
+ const u=[...document.querySelectorAll('main h4')].map(h=>({l:(h.innerText||'').trim(),r:h.getAttribute('data-conversation-role')||'',t:h.parentElement?h.parentElement.innerText:''})).filter(x=>/ said:$/.test(x.l));
+ const o={k:'voice',p:location.pathname,b,u};
+ const s=JSON.stringify(o);if(s===last)return;last=s;emit(o)};
+const kick=()=>{if(!timer)timer=setTimeout(snap,150)};
+const mo=new MutationObserver(kick);
+mo.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['aria-label']});
+const keep=setInterval(()=>{last='';kick()},3000);
+window.__gptVoice={off:()=>{mo.disconnect();clearInterval(keep);clearTimeout(timer);window.__gptVoice=null}};
+kick();return true})()`, "VOICE_LABELS", voiceLabels(), 1), "PRESENT", presentJS, 1)
+
+func voiceLabels() string {
+	q, _ := json.Marshal(voiceButtons)
+	return string(q)
+}
+
+const voiceOffJS = `(()=>{if(window.__gptVoice)window.__gptVoice.off();return true})()`
+
+// micWatchJS is the page's own guard for the microphone. gpttui sets
+// __gptBeat every few seconds while it is connected (see heartbeat); when
+// the beats stop for 20 s (gpttui was killed, the terminal died), the page
+// ends voice mode and cancels dictation by itself, so a hidden browser never
+// keeps listening on its own.
+var micWatchJS = strings.NewReplacer("END_VOICE", strconv.Quote(labelEndVoice), "CANCEL_DICTATION", strconv.Quote(labelCancelDictation)).Replace(`(()=>{if(window.__gw)return;window.__gw=1;setInterval(()=>{const b=window.__gptBeat;if(!b||Date.now()-b<20000)return;for(const el of document.querySelectorAll('button[aria-label]')){const l=el.getAttribute('aria-label');if(l===END_VOICE||l===CANCEL_DICTATION)el.click()}},3000)})()`)
+
+// beatJS marks gpttui as alive for micWatchJS.
+const beatJS = `window.__gptBeat=Date.now()`

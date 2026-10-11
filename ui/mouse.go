@@ -17,16 +17,14 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 	if m.popup != popNone {
 		return nil
 	}
-	// a row wins over the panel it is in
-	var at *hit
-	for i := range m.hits {
-		h := &m.hits[i]
-		if msg.X < h.x || msg.X >= h.x+h.w || msg.Y < h.y || msg.Y >= h.y+h.h {
-			continue
+	at := m.hitAt(msg.X, msg.Y)
+	if msg.Action == tea.MouseActionMotion {
+		// only the action row reacts to the mouse passing over it
+		m.hover = hit{}
+		if at != nil && at.kind == hitAction {
+			m.hover = *at
 		}
-		if at == nil || h.kind == hitConv || h.kind == hitMessage {
-			at = h
-		}
+		return nil
 	}
 	if at == nil {
 		return nil
@@ -53,7 +51,7 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 		}
 		return nil
 	}
-	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
+	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft || m.ask != nil {
 		return nil
 	}
 	if m.filtering {
@@ -75,8 +73,38 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 		m.msgSel = at.index
 	case hitChat:
 		m.leaveComposer(paneChat)
+	case hitAction:
+		m.leaveComposer(paneChat)
+		return m.doAction(at.index, at.act)
 	case hitComposer:
-		m.focusComposer()
+		if !m.talk.on {
+			m.focusComposer()
+		}
 	}
 	return nil
+}
+
+// hitAt is what the last View placed at x, y: an action wins over its
+// row, a row over the panel it is in.
+func (m *window) hitAt(x, y int) *hit {
+	rank := func(k hitKind) int {
+		switch k {
+		case hitAction:
+			return 2
+		case hitConv, hitMessage:
+			return 1
+		}
+		return 0
+	}
+	var at *hit
+	for i := range m.hits {
+		h := &m.hits[i]
+		if x < h.x || x >= h.x+h.w || y < h.y || y >= h.y+h.h {
+			continue
+		}
+		if at == nil || rank(h.kind) >= rank(at.kind) {
+			at = h
+		}
+	}
+	return at
 }

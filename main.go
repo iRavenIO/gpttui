@@ -26,6 +26,8 @@ const usage = `gpttui: ChatGPT in the terminal
   gpttui list [--json]     conversations, newest first
   gpttui show ID [--json]  one conversation
   gpttui models [--json]   the models this account can use
+  gpttui share ID [--json] make a public link to a conversation (anyone with it can read it)
+  gpttui unshare SHARE_ID  remove a link made by share
   gpttui stop              shut the hidden browser down
   gpttui version
 `
@@ -65,6 +67,10 @@ func main() {
 		show(args)
 	case "models":
 		models(args)
+	case "share":
+		share(args)
+	case "unshare":
+		unshare(args)
 	case "stop":
 		// The window owns the engine while it is open; q in the window stops it.
 		if engine.WindowOpen() {
@@ -215,10 +221,20 @@ func ask(args []string) {
 	})
 }
 
+// jsonFlag takes --json before or after the ID ("show ID --json"): the
+// flag package stops at the first argument that is no flag.
 func jsonFlag(name string, args []string) (*flag.FlagSet, *bool) {
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	j := fs.Bool("json", false, "print JSON")
-	fs.Parse(args)
+	var flags, rest []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			flags = append(flags, a)
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	fs.Parse(append(flags, rest...))
 	return fs, j
 }
 
@@ -250,6 +266,7 @@ func show(args []string) {
 	if fs.NArg() != 1 {
 		fail(errors.New("which conversation? gpttui show ID (gpttui list shows the IDs)"))
 	}
+	needID("conversation", fs.Arg(0))
 	withEngine(func(e *engine.Engine) error {
 		t, err := e.Thread(fs.Arg(0))
 		if err != nil {
@@ -285,6 +302,47 @@ func models(args []string) {
 		}
 		return nil
 	})
+}
+
+func share(args []string) {
+	fs, asJSON := jsonFlag("share", args)
+	if fs.NArg() != 1 {
+		fail(errors.New("which conversation? gpttui share ID (gpttui list shows the IDs)"))
+	}
+	needID("conversation", fs.Arg(0))
+	withEngine(func(e *engine.Engine) error {
+		link, id, err := e.Share(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return printJSON(map[string]string{"url": link, "share_id": id})
+		}
+		fmt.Println(link)
+		fmt.Println("share id:", id)
+		return nil
+	})
+}
+
+func unshare(args []string) {
+	if len(args) != 1 {
+		fail(errors.New("which link? gpttui unshare SHARE_ID (gpttui share prints it)"))
+	}
+	needID("share", args[0])
+	withEngine(func(e *engine.Engine) error {
+		if err := e.Unshare(args[0]); err != nil {
+			return err
+		}
+		fmt.Println("link removed")
+		return nil
+	})
+}
+
+// needID stops at an id that cannot be one, before the browser starts.
+func needID(what, id string) {
+	if err := engine.CheckID(what, id); err != nil {
+		fail(err)
+	}
 }
 
 // printProgress goes to stderr, so it never mixes with an answer on stdout.

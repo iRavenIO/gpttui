@@ -21,3 +21,7 @@ func amtuiDataDir() string {
 	}
 	return filepath.Join(os.Getenv("HOME"), ".local/share/applemusic-tui")
 }
+
+// micHint is added to the errors of a microphone that does not start: on
+// macOS the terminal app needs the permission, as the browser runs under it.
+const micHint = " (on macOS the terminal app needs microphone permission: System Settings > Privacy & Security > Microphone)"

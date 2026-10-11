@@ -68,3 +68,12 @@ func newPalette(dark bool) palette {
 	p.orange = firstOf(c["yellow"], c["bright_yellow"])
 	return p
 }
+
+// Soot is the colour of the soot sprites in voice mode: near black on a
+// light terminal, a dusty grey on a dark one so they still show.
+func (p palette) Soot() string {
+	if p.Dark {
+		return "#8E8E93"
+	}
+	return "#1C1C1E"
+}

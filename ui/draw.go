@@ -76,7 +76,11 @@ func (m *window) View() string {
 	}
 	if showChat {
 		x, y, w, h, cy, ch := m.chatBox()
-		m.drawChat(cv, x, y, w, h)
+		if m.talk.on {
+			m.drawVoice(cv, x, y, w, h)
+		} else {
+			m.drawChat(cv, x, y, w, h)
+		}
 		m.drawComposer(cv, x, cy, w, ch)
 	}
 	m.drawStatus(cv)
@@ -129,8 +133,11 @@ func (m *window) drawToolbar(cv *tk.Canvas) {
 	if m.temporary {
 		x += cv.Text(x, 0, " Temporary ", tk.Style{BG: m.theme.Orange(), FG: tk.ReadableOn(m.theme.Orange()), Bold: true}, 12) + 2
 	}
-	if m.streaming() {
+	switch {
+	case m.streaming():
 		cv.Text(x, 0, "● writing  s stops", tk.Style{FG: m.theme.Accent()}, 24)
+	case m.talk.on:
+		cv.Text(x, 0, "● voice mode  v ends", tk.Style{FG: m.theme.Accent()}, 24)
 	}
 	// the search field over the sidebar, as in Messages
 	if !m.narrow() || m.focus == paneList {
@@ -147,7 +154,7 @@ func (m *window) drawToolbar(cv *tk.Canvas) {
 		if m.narrow() {
 			sx = m.w - w - 1
 		}
-		if sx > x+20 || !m.streaming() {
+		if sx > x+20 || (!m.streaming() && !m.talk.on) {
 			cv.Fill(sx, 0, w, 1, st)
 			cv.Text(sx+1, 0, search, st, w-2)
 		}
@@ -314,6 +321,7 @@ const (
 	lineAnswer
 	lineCode
 	lineWriting
+	lineActions
 )
 
 // chatLine is one row of the chat.
@@ -328,10 +336,18 @@ type chatLine struct {
 
 func (m *window) bubbleMax(w int) int { return max(20, w*4/5) }
 
-// layout is the thread as rows at width w (inside the panel).
+// layout is the thread as rows at width w (inside the panel), with the
+// action row under the selected answer.
 func (m *window) layout(w int) []chatLine {
+	return m.layoutMessages(m.thread.Messages, w, m.streaming(), m.actionsAt())
+}
+
+// layoutMessages is msgs as rows at width w; writing marks the last one as
+// being written, and the action row goes under message actionsAt (-1:
+// none).
+func (m *window) layoutMessages(msgs []Message, w int, writing bool, actionsAt int) []chatLine {
 	var out []chatLine
-	for i, msg := range m.thread.Messages {
+	for i, msg := range msgs {
 		if i > 0 {
 			out = append(out, chatLine{kind: lineGap, msg: -1})
 		}
@@ -352,7 +368,7 @@ func (m *window) layout(w int) []chatLine {
 			continue
 		}
 		out = append(out, chatLine{kind: lineName, text: "ChatGPT", msg: i})
-		streamingThis := m.streaming() && i == len(m.thread.Messages)-1
+		streamingThis := writing && i == len(msgs)-1
 		if strings.TrimSpace(msg.Text) == "" {
 			if streamingThis {
 				out = append(out, chatLine{kind: lineWriting, msg: i})
@@ -375,6 +391,9 @@ func (m *window) layout(w int) []chatLine {
 		}
 		if streamingThis {
 			out = append(out, chatLine{kind: lineWriting, msg: i})
+		}
+		if i == actionsAt {
+			out = append(out, chatLine{kind: lineAnswer, msg: i}, chatLine{kind: lineActions, msg: i})
 		}
 	}
 	return out
@@ -436,6 +455,13 @@ func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
 		if l.msg >= 0 {
 			m.hits = append(m.hits, hit{x: x + 1, y: ly, w: w - 2, h: 1, kind: hitMessage, index: l.msg})
 		}
+		if l.kind == lineActions {
+			for _, p := range m.placeActions(l.msg, ix+2, iw-2) {
+				if p.act != actNone {
+					m.hits = append(m.hits, hit{x: p.x, y: ly, w: p.w, h: 1, kind: hitAction, index: l.msg, act: p.act})
+				}
+			}
+		}
 	}
 	if m.scroll > 0 {
 		cv.TextRight(x, y, w-2, " ↑ more ", tk.Style{Faint: true})
@@ -489,7 +515,7 @@ func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) {
 				cv.Text(bx+2, y, l.text, inside, l.bw-4)
 			}
 		}
-	case lineAnswer, lineCode, lineWriting:
+	case lineAnswer, lineCode, lineWriting, lineActions:
 		bar := tk.Style{FG: m.theme.Line()}
 		if sel {
 			bar = tk.Style{FG: accent, Bold: true}
@@ -497,6 +523,8 @@ func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) {
 		cv.Set(x, y, '▎', bar)
 		ax, aw := x+2, w-2
 		switch l.kind {
+		case lineActions:
+			m.drawActions(cv, ax, y, aw, l.msg)
 		case lineWriting:
 			cv.Text(ax, y, "●●●", tk.Style{FG: accent}, 3)
 		case lineCode:
@@ -534,12 +562,20 @@ func (m *window) drawComposer(cv *tk.Canvas, x, y, w, h int) {
 		title = "Temporary message"
 	}
 	right := "enter send · alt+enter new line"
-	if m.streaming() {
+	switch {
+	case m.streaming():
 		right = "s or ctrl+c stops the answer"
+	case m.busy == pageDictating:
+		right = "ctrl+d stops dictation"
+	}
+	iw := max(1, w-4)
+	if m.talk.on {
+		m.panel(cv, x, y, w, h, title, "", false)
+		cv.Text(x+2, y+1, "Voice mode is on: speak; m mutes, v or esc ends", tk.Style{Faint: true}, iw)
+		return
 	}
 	m.panel(cv, x, y, w, h, title, right, m.focus == paneComposer)
 	m.hits = append(m.hits, hit{x: x, y: y, w: w, h: h, kind: hitComposer})
-	iw := max(1, w-4)
 	if m.streaming() && m.ta.Value() == "" {
 		cv.Text(x+2, y+1, "Answering…", tk.Style{Faint: true}, iw)
 		return
@@ -558,12 +594,14 @@ func (m *window) drawComposer(cv *tk.Canvas, x, y, w, h int) {
 
 func (m *window) hints() string {
 	switch {
+	case m.talk.on:
+		return "m mute · v or esc ends voice mode · ? keys"
 	case m.filtering:
 		return "type a title · ↑↓ choose · enter open · esc clear"
 	case m.focus == paneComposer:
-		return "enter send · esc back · tab chats"
+		return "enter send · ctrl+d dictate · esc back · tab chats"
 	case m.focus == paneChat:
-		return "jk message · y copy · Ny code · r read · i write · ? keys"
+		return "jk message · y copy · Ny code · r read · S share · d dictate · v talk · ? keys"
 	}
 	return "jk move · enter open · n new · / search · : command · ? keys"
 }
@@ -590,9 +628,15 @@ func (m *window) drawStatus(cv *tk.Canvas) {
 	if m.bad {
 		st = tk.Style{FG: tk.AppleRed, Bold: true}
 	}
-	if left == "" {
+	switch {
+	case m.ask != nil:
+		// a question waits for y or n: nothing covers it
+		left, st = m.ask.text, tk.Style{FG: m.theme.Orange(), Bold: true}
+	case left == "" && m.busy == pageDictating:
+		left, st = m.dictationLabel(), tk.Style{FG: m.theme.Accent(), Bold: true}
+	case left == "":
 		left, st = m.hints(), tk.Style{Faint: true}
-	} else if !m.bad {
+	case !m.bad:
 		st = tk.Style{FG: m.theme.Accent()}
 	}
 	cv.Text(1, y, left, st, max(0, m.w-rw-4))
@@ -625,11 +669,19 @@ func helpLines() [][2]string {
 		{"Y", "copy its last code block"},
 		{"1y .. 9y", "copy its code block N (the number shown above each block)"},
 		{"r", "read it aloud; r again stops"},
+		{"S", "share the conversation: asks first, then copies a public link anyone can open"},
+		{"mouse", "the row under the answer: click Copy, Share, Read aloud or a code block"},
+		{"#", "Speaking"},
+		{"d", "dictate: speak, d again puts the words into the composer to edit and send"},
+		{"ctrl-d", "the same in the composer"},
+		{"v", "voice mode: talk with ChatGPT out loud (normal chats; starts one if needed)"},
+		{"m", "in voice mode: mute or unmute your microphone"},
+		{"v  esc", "in voice mode: end it; the conversation opens with what was said"},
 		{"#", "Window"},
 		{":", "command line: tab completes, ↑↓ history"},
 		{"?", "this help"},
 		{"q  ctrl-c", "quit"},
-		{"mouse", "click a conversation to open it, a message to select it, the composer to write; the wheel scrolls"},
+		{"mouse", "click a conversation to open it, a message to select it, an action under the answer, the composer to write; the wheel scrolls"},
 		{"#", "Commands"},
 	}
 	for _, c := range commands {

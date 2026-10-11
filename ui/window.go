@@ -20,7 +20,17 @@ const (
 	pageSize    = 28
 	renderEvery = 80 * time.Millisecond
 	statusFor   = 4 * time.Second
+	// reopenAfter is the pause before the one more try to open the chat
+	// after voice mode (its page may still be changing its address).
+	reopenAfter = 1500 * time.Millisecond
+	// titleAfter is when the list is read again for a chat that had no
+	// title yet (ChatGPT names a chat a moment after it is saved).
+	titleAfter = 10 * time.Second
 )
+
+// listRetry are the waits before the list is loaded again after an error,
+// one after another (the last repeats), so a rate limit is not hammered.
+var listRetry = []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
 
 type pane int
 
@@ -38,6 +48,8 @@ const (
 	pageOpening
 	pageNewChat
 	pageStreaming
+	pageDictating
+	pageVoice
 )
 
 type popup int
@@ -64,7 +76,9 @@ type window struct {
 	convs     []Conversation
 	more      bool // the last page was full: there may be more
 	loading   bool
-	listSel   int // index into visible()
+	listFails int  // list errors in a row, for listRetry
+	listRetry bool // a retry of the list is waiting
+	listSel   int  // index into visible()
 	listTop   int
 	filter    string
 	filtering bool
@@ -110,7 +124,20 @@ type window struct {
 	speech speech
 
 	// what the last View placed, for the mouse
-	hits []hit
+	hits  []hit
+	hover hit // the action under the mouse (act 0: none)
+
+	// a yes/no question in the status line, and what yes does
+	ask *confirm
+
+	lastShare    string // the share id of the last link made here
+	dictStarting bool
+	dictStopping bool
+	talk         talk
+	talkAfterNew string        // a new chat opens for voice mode; this is what to say then
+	reopen       string        // the chat opened again after voice mode
+	reopenTry    bool          // one more try left for it
+	frameEvery   time.Duration // the voice picture's animation step
 
 	// replaceable in tests
 	copyText func(string) error
@@ -125,12 +152,14 @@ const (
 	hitComposer
 	hitList
 	hitChat
+	hitAction
 )
 
 type hit struct {
 	x, y, w, h int
 	kind       hitKind
 	index      int
+	act        int // for hitAction: which action (see actions.go)
 }
 
 func newWindow(b Backend, opts Options, theme palette, mode tk.ColorMode) *window {
@@ -152,14 +181,15 @@ func newWindow(b Backend, opts Options, theme palette, mode tk.ColorMode) *windo
 	}
 	return &window{
 		b: b, opts: opts, theme: theme, mode: mode,
-		md:       newRenderer(mode, theme.Dark),
-		ta:       ta,
-		msgSel:   -1,
-		follow:   true,
-		model:    opts.Model,
-		voice:    opts.Voice,
-		copyText: clip.Copy,
-		sys:      realSystem{},
+		md:         newRenderer(mode, theme.Dark),
+		ta:         ta,
+		msgSel:     -1,
+		follow:     true,
+		model:      opts.Model,
+		voice:      opts.Voice,
+		copyText:   clip.Copy,
+		sys:        realSystem{},
+		frameEvery: 120 * time.Millisecond,
 	}
 }
 
@@ -183,9 +213,16 @@ type modelsMsg struct {
 }
 
 type threadMsg struct {
+	id  string
 	t   Thread
 	err error
 }
+
+type reopenMsg struct{ id string }
+
+type listRetryMsg struct{ offset int }
+
+type titleCheckMsg struct{ id string }
 
 type newChatMsg struct {
 	temporary bool
@@ -211,7 +248,12 @@ type statusMsg struct {
 
 type statusClearMsg struct{ seq int }
 
+// loadConvs loads a page of the list, unless a retry after an error is
+// waiting: that one loads it then.
 func (m *window) loadConvs(offset int) tea.Cmd {
+	if m.listRetry {
+		return nil
+	}
 	m.loading = true
 	b := m.b
 	return func() tea.Msg {
@@ -237,10 +279,14 @@ func (m *window) Init() tea.Cmd {
 
 // say puts a message in the status line for a few seconds.
 func (m *window) say(text string, bad bool) tea.Cmd {
+	return m.sayFor(text, bad, statusFor)
+}
+
+func (m *window) sayFor(text string, bad bool, d time.Duration) tea.Cmd {
 	m.status, m.bad = text, bad
 	m.statusSeq++
 	seq := m.statusSeq
-	return tea.Tick(statusFor, func(time.Time) tea.Msg { return statusClearMsg{seq} })
+	return tea.Tick(d, func(time.Time) tea.Msg { return statusClearMsg{seq} })
 }
 
 func (m *window) fail(err error) tea.Cmd {
@@ -275,10 +321,25 @@ func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case convsMsg:
 		m.loading = false
 		if msg.err != nil {
-			return m, m.fail(msg.err)
+			return m, m.listFailed(msg)
 		}
+		m.listFails = 0
 		m.mergeConvs(msg.offset, msg.items)
 		m.more = len(msg.items) >= pageSize
+		m.titleFromList()
+		return m, nil
+	case listRetryMsg:
+		m.listRetry = false
+		return m, m.loadConvs(msg.offset)
+	case reopenMsg:
+		if m.reopen != msg.id || m.busy != pageIdle {
+			return m, nil
+		}
+		return m, m.open(msg.id)
+	case titleCheckMsg:
+		if m.thread.ID == msg.id && strings.TrimSpace(m.thread.Title) == "" {
+			return m, m.loadConvs(0)
+		}
 		return m, nil
 	case signedInMsg:
 		m.signChecked, m.signedIn, m.email = true, msg.ok, msg.email
@@ -293,22 +354,21 @@ func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // never over an answer being written
 		}
 		m.busy = pageIdle
-		if msg.err != nil {
-			return m, m.fail(msg.err)
-		}
-		m.thread, m.temporary = msg.t, false
-		m.msgSel = len(m.thread.Messages) - 1
-		m.follow, m.scroll = true, 0
-		return m, nil
+		return m, m.opened(msg)
 	case newChatMsg:
 		if m.busy != pageNewChat {
 			return m, nil
 		}
 		m.busy = pageIdle
+		note := m.talkAfterNew
+		m.talkAfterNew = ""
 		if msg.err != nil {
 			return m, m.fail(msg.err)
 		}
 		m.thread, m.temporary, m.msgSel, m.scroll, m.follow = Thread{}, msg.temporary, -1, 0, true
+		if note != "" {
+			return m, tea.Batch(m.sayFor(note, false, 2*statusFor), m.startTalk())
+		}
 		m.focusComposer()
 		if msg.temporary {
 			return m, m.say("New temporary chat: it is not saved in your history", false)
@@ -344,8 +404,58 @@ func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.say("Model: "+msg.slug, false)
 	case speechMsg:
 		return m, m.speechUpdate(msg)
+	case shareMsg:
+		return m, m.shared(msg)
+	case unshareMsg:
+		return m, m.unshared(msg)
+	case dictateStartedMsg:
+		return m, m.dictateStarted(msg)
+	case dictatedMsg:
+		return m, m.dictated(msg)
+	case voiceStartedMsg:
+		return m, m.voiceStarted(msg)
+	case voiceEventMsg:
+		return m, m.voiceEvent(msg)
+	case voiceMutedMsg:
+		return m, m.voiceMuted(msg)
+	case voiceEndMsg:
+		return m, m.voiceEndAnswered(msg)
+	case voiceTickMsg:
+		return m, m.voiceTick(msg)
 	}
 	return m, nil
+}
+
+// listFailed keeps the list as it is (never cleared on an error), says
+// why in plain words and loads it again later, waiting longer each time.
+func (m *window) listFailed(msg convsMsg) tea.Cmd {
+	wait := listRetry[min(m.listFails, len(listRetry)-1)]
+	m.listFails++
+	text := fmt.Sprintf("Could not load the conversations: %s Trying again in %d s", plainError(msg.err), int(wait.Seconds()))
+	if errors.Is(msg.err, ErrRateLimited) {
+		text = "ChatGPT is limiting requests: the list will refresh in a minute"
+	}
+	say := m.sayFor(text, true, 2*statusFor)
+	if m.listRetry {
+		return say
+	}
+	m.listRetry = true
+	offset := msg.offset
+	return tea.Batch(say, tea.Tick(wait, func(time.Time) tea.Msg { return listRetryMsg{offset} }))
+}
+
+// titleFromList names the open chat from the list when its fetch had no
+// title yet.
+func (m *window) titleFromList() {
+	if m.thread.ID == "" || strings.TrimSpace(m.thread.Title) != "" {
+		return
+	}
+	for _, c := range m.convs {
+		if c.ID == m.thread.ID {
+			m.thread.Title = c.Title
+			return
+		}
+	}
 }
 
 // mergeConvs takes a page of conversations: the first page replaces what
@@ -515,6 +625,10 @@ func (m *window) pageBusy() string {
 		return "Wait: a new chat is opening"
 	case pageStreaming:
 		return "Wait for the answer, or press s to stop it"
+	case pageDictating:
+		return "Wait: dictation is on; d stops it"
+	case pageVoice:
+		return "Voice mode is on; v ends it"
 	}
 	return ""
 }
@@ -649,8 +763,42 @@ func (m *window) open(id string) tea.Cmd {
 	b := m.b
 	return func() tea.Msg {
 		t, err := b.Open(id)
-		return threadMsg{t, err}
+		return threadMsg{id, t, err}
 	}
+}
+
+// opened shows a conversation Open fetched. After voice mode the page may
+// still be changing its address (or busy a moment): that open is tried
+// once more, and the list is read again for the new chat's title.
+func (m *window) opened(msg threadMsg) tea.Cmd {
+	after := msg.id != "" && msg.id == m.reopen
+	if msg.err != nil {
+		if after && m.reopenTry && (errors.Is(msg.err, ErrPageChanged) || errors.Is(msg.err, ErrBusy)) {
+			m.reopenTry = false
+			id := msg.id
+			return tea.Tick(reopenAfter, func(time.Time) tea.Msg { return reopenMsg{id} })
+		}
+		cmd := m.fail(msg.err)
+		if after {
+			m.reopen = ""
+			cmd = tea.Batch(cmd, m.loadConvs(0))
+		}
+		return cmd
+	}
+	m.thread, m.temporary = msg.t, false
+	m.msgSel = len(m.thread.Messages) - 1
+	m.follow, m.scroll = true, 0
+	if !after {
+		m.titleFromList()
+		return nil
+	}
+	m.reopen = ""
+	cmds := []tea.Cmd{m.loadConvs(0)}
+	if strings.TrimSpace(m.thread.Title) == "" {
+		id := msg.id
+		cmds = append(cmds, tea.Tick(titleAfter, func(time.Time) tea.Msg { return titleCheckMsg{id} }))
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *window) newChat(temporary bool) tea.Cmd {

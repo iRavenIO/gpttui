@@ -14,3 +14,6 @@ func dataDir() string {
 func amtuiDataDir() string {
 	return filepath.Join(os.Getenv("HOME"), ".local/share/applemusic-tui")
 }
+
+// micHint is added to the errors of a microphone that does not start.
+const micHint = ""

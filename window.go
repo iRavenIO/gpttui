@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -88,8 +89,23 @@ func loadConfig() map[string]string {
 }
 
 // backend adapts the engine to the window's interface; the types carry the
-// same fields on both sides.
+// same fields on both sides, and the errors the window acts on are
+// translated by uiErr.
 type backend struct{ e *engine.Engine }
+
+func uiErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, engine.ErrBusy):
+		return ui.ErrBusy
+	case errors.Is(err, engine.ErrRateLimited):
+		return ui.ErrRateLimited
+	case errors.Is(err, engine.ErrPageChanged):
+		return ui.ErrPageChanged
+	}
+	return err
+}
 
 func (b backend) Conversations(offset, limit int) ([]ui.Conversation, error) {
 	cs, err := b.e.Conversations(offset, limit)
@@ -97,7 +113,7 @@ func (b backend) Conversations(offset, limit int) ([]ui.Conversation, error) {
 	for i, c := range cs {
 		out[i] = ui.Conversation(c)
 	}
-	return out, err
+	return out, uiErr(err)
 }
 
 func (b backend) Open(id string) (ui.Thread, error) {
@@ -106,15 +122,15 @@ func (b backend) Open(id string) (ui.Thread, error) {
 	for i, m := range t.Messages {
 		ms[i] = ui.Message(m)
 	}
-	return ui.Thread{ID: t.ID, Title: t.Title, Model: t.Model, Messages: ms}, err
+	return ui.Thread{ID: t.ID, Title: t.Title, Model: t.Model, Messages: ms}, uiErr(err)
 }
 
-func (b backend) New(temporary bool) error { return b.e.New(temporary) }
+func (b backend) New(temporary bool) error { return uiErr(b.e.New(temporary)) }
 
 func (b backend) Send(text string) (<-chan ui.Event, error) {
 	in, err := b.e.Send(text)
 	if err != nil {
-		return nil, err
+		return nil, uiErr(err)
 	}
 	out := make(chan ui.Event, cap(in))
 	go func() {
@@ -126,7 +142,7 @@ func (b backend) Send(text string) (<-chan ui.Event, error) {
 	return out, nil
 }
 
-func (b backend) Stop() error { return b.e.Stop() }
+func (b backend) Stop() error { return uiErr(b.e.Stop()) }
 
 func (b backend) Models() ([]ui.Model, error) {
 	ms, err := b.e.Models()
@@ -134,11 +150,12 @@ func (b backend) Models() ([]ui.Model, error) {
 	for i, m := range ms {
 		out[i] = ui.Model(m)
 	}
-	return out, err
+	return out, uiErr(err)
 }
 
 func (b backend) Speak(conversationID, messageID, voice string) ([]byte, error) {
-	return b.e.Speak(conversationID, messageID, voice)
+	audio, err := b.e.Speak(conversationID, messageID, voice)
+	return audio, uiErr(err)
 }
 
 // SignedIn gives the window the engine's own sentence when signed out.
@@ -147,10 +164,54 @@ func (b backend) SignedIn() (bool, string, error) {
 	if err == nil && !ok {
 		err = engine.ErrNotSignedIn
 	}
-	return ok, mail, err
+	return ok, mail, uiErr(err)
 }
 
 func (b backend) SetModel(slug string) error {
 	b.e.SetModel(slug)
 	return nil
 }
+
+func (b backend) Share(conversationID string) (string, string, error) {
+	link, id, err := b.e.Share(conversationID)
+	return link, id, uiErr(err)
+}
+
+func (b backend) Unshare(shareID string) error { return uiErr(b.e.Unshare(shareID)) }
+
+func (b backend) DictateStart() error { return uiErr(b.e.DictateStart()) }
+
+func (b backend) DictateStop() (string, error) {
+	text, err := b.e.DictateStop()
+	return text, uiErr(err)
+}
+
+func (b backend) VoiceStart() (<-chan ui.VoiceEvent, error) {
+	in, err := b.e.VoiceStart()
+	if err != nil {
+		if errors.Is(err, engine.ErrVoiceCancelled) {
+			return nil, ui.ErrVoiceCancelled
+		}
+		return nil, uiErr(err)
+	}
+	out := make(chan ui.VoiceEvent, cap(in))
+	go func() {
+		defer close(out)
+		for ev := range in {
+			// nil stays nil: it means "the transcript did not change".
+			var turns []ui.VoiceTurn
+			if ev.Turns != nil {
+				turns = make([]ui.VoiceTurn, len(ev.Turns))
+				for i, t := range ev.Turns {
+					turns[i] = ui.VoiceTurn(t)
+				}
+			}
+			out <- ui.VoiceEvent{State: ev.State, Turns: turns, ConversationID: ev.ConversationID, Err: uiErr(ev.Err)}
+		}
+	}()
+	return out, nil
+}
+
+func (b backend) VoiceMute(muted bool) error { return uiErr(b.e.VoiceMute(muted)) }
+
+func (b backend) VoiceEnd() error { return uiErr(b.e.VoiceEnd()) }

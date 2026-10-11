@@ -52,6 +52,8 @@ var (
 	ErrNotSignedIn = errors.New("Not signed in to ChatGPT. Run: gpttui login")
 	ErrCloudflare  = errors.New("ChatGPT is showing a Cloudflare check. Run: gpttui login to open a window and pass it")
 	ErrBusy        = errors.New("ChatGPT is still answering: wait for it, or stop it")
+	// ErrRateLimited is ChatGPT's HTTP 429 to a backend call.
+	ErrRateLimited = errors.New("ChatGPT is limiting requests: wait a minute and try again")
 )
 
 const (
@@ -69,10 +71,12 @@ type Engine struct {
 	// navigation can never cut an answer off.
 	page sync.Mutex
 
-	mu    sync.Mutex
-	cur   *sendState
-	model string
-	loads *loadWatch
+	mu        sync.Mutex
+	cur       *sendState
+	voice     *voiceSession
+	dictation int // dictIdle, dictStarting or dictOn
+	model     string
+	loads     *loadWatch
 }
 
 // Start starts the hidden browser if needed and attaches to its main
@@ -177,6 +181,7 @@ func attach(c *cdp) (*Engine, error) {
 		{"Page.setLifecycleEventsEnabled", map[string]any{"enabled": true}},
 		{"Runtime.addBinding", map[string]any{"name": "__gptEmit"}},
 		{"Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": hookJS}},
+		{"Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": micWatchJS}},
 	}
 	for _, s := range steps {
 		if _, err := c.call(s.method, s.params, 10*time.Second); err != nil {
@@ -184,11 +189,30 @@ func attach(c *cdp) (*Engine, error) {
 			return nil, err
 		}
 	}
-	if _, err := c.eval(hookJS, 10*time.Second); err != nil {
-		c.close()
-		return nil, err
+	for _, js := range []string{hookJS, micWatchJS, beatJS} {
+		if _, err := c.eval(js, 10*time.Second); err != nil {
+			c.close()
+			return nil, err
+		}
 	}
+	go heartbeat(c)
 	return e, nil
+}
+
+// heartbeat keeps micWatchJS from ending a session while gpttui is alive.
+// It stops with the connection; a new document starts without a beat, so
+// the guard only acts on pages gpttui has beaten at least once.
+func heartbeat(c *cdp) {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.dead:
+			return
+		case <-t.C:
+			c.eval(beatJS, 3*time.Second)
+		}
+	}
 }
 
 // Close closes the connection (and the engine's own page, if it has one)
@@ -317,8 +341,11 @@ func (e *Engine) call(fn string, timeout time.Duration, args ...any) (string, er
 	a, _ := json.Marshal(args)
 	raw, err := e.c.eval(bridgeJS+";window.__gpt."+fn+"(..."+string(a)+")", timeout)
 	if err != nil {
-		if err.Error() == "not signed in" {
+		switch {
+		case err.Error() == "not signed in":
 			return "", ErrNotSignedIn
+		case strings.HasPrefix(err.Error(), "ChatGPT answered HTTP 429 "):
+			return "", ErrRateLimited
 		}
 		return "", err
 	}
@@ -356,6 +383,9 @@ func (e *Engine) Conversations(offset, limit int) ([]Conversation, error) {
 
 // Thread fetches a conversation; the page stays where it is.
 func (e *Engine) Thread(id string) (Thread, error) {
+	if err := CheckID("conversation", id); err != nil {
+		return Thread{}, err
+	}
 	body, err := e.call("conversation", 30*time.Second, id)
 	if err != nil {
 		return Thread{}, err
@@ -366,6 +396,9 @@ func (e *Engine) Thread(id string) (Thread, error) {
 // Open navigates the page to a conversation, so Send continues it, and
 // fetches it.
 func (e *Engine) Open(id string) (Thread, error) {
+	if err := CheckID("conversation", id); err != nil {
+		return Thread{}, err
+	}
 	if err := e.navigate("https://chatgpt.com/c/" + url.PathEscape(id)); err != nil {
 		return Thread{}, err
 	}
@@ -481,6 +514,27 @@ func (e *Engine) onEvent(method string, params json.RawMessage) {
 	case "Runtime.bindingCalled":
 		var p struct{ Name, Payload string }
 		if json.Unmarshal(params, &p) != nil || p.Name != "__gptEmit" {
+			return
+		}
+		var kind struct {
+			K string `json:"k"`
+		}
+		if json.Unmarshal([]byte(p.Payload), &kind) != nil {
+			return
+		}
+		// Voice snapshots go to the voice session only, never to an answer.
+		if kind.K == "voice" {
+			var v voiceMsg
+			e.mu.Lock()
+			s := e.voice
+			e.mu.Unlock()
+			if s == nil || json.Unmarshal([]byte(p.Payload), &v) != nil {
+				return
+			}
+			select {
+			case s.in <- v:
+			default: // the watcher sends the whole state again within 3 s
+			}
 			return
 		}
 		var m hookMsg

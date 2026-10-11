@@ -155,9 +155,10 @@ func (s *fakeSystem) Remove(path string) {
 	s.mu.Unlock()
 }
 
-func newTest(t *testing.T, b *fakeBackend) (*window, *fakeSystem, *[]string) {
+func newTest(t *testing.T, b Backend) (*window, *fakeSystem, *[]string) {
 	t.Helper()
 	m := newWindow(b, Options{HistoryPath: ""}, palette{Theme: tk.Theme{Dark: true}}, tk.ColorsOff)
+	m.frameEvery = time.Hour // drive leaves the animation out
 	sys := &fakeSystem{have: map[string]bool{}}
 	m.sys = sys
 	copied := &[]string{}

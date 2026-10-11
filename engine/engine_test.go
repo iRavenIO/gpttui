@@ -3,6 +3,7 @@ package engine
 import (
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -173,5 +174,126 @@ func TestWindowLock(t *testing.T) {
 	release() // not ours any more: left alone
 	if _, err := os.Stat(windowLock()); err != nil {
 		t.Fatal("release removed someone else's mark")
+	}
+}
+
+// Live test of dictation, voice mode and share with a recorded voice in
+// place of the microphone (nothing is recorded or played):
+// GPTTUI_LIVE_VOICE=1 go test -run TestLiveVoice ./engine/
+// It makes one conversation, shares and unshares it, and deletes it.
+func TestLiveVoice(t *testing.T) {
+	if os.Getenv("GPTTUI_LIVE_VOICE") != "1" {
+		t.Skip("set GPTTUI_LIVE_VOICE=1")
+	}
+	if WindowOpen() {
+		t.Skip("a gpttui window owns the browser")
+	}
+	// The fake microphone is a launch flag: start a browser of our own, and
+	// a fresh one per part so the recording plays from its start.
+	t.Setenv("GPTTUI_FAKE_MIC", "../testdata/mic-two-plus-two.wav")
+	fresh := func() *Engine {
+		Shutdown()
+		e, err := Start()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.New(false); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	defer Shutdown()
+
+	e := fresh()
+	if err := e.DictateStart(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Send("x"); err != ErrBusy {
+		t.Fatalf("send during dictation: %v", err)
+	}
+	time.Sleep(22 * time.Second)
+	text, err := e.DictateStop()
+	t.Logf("dictation: %q %v", text, err)
+	if err != nil || !strings.Contains(strings.ToLower(text), "two") && !strings.Contains(text, "2") {
+		t.Fatalf("dictation: %q %v", text, err)
+	}
+	if left, _ := e.composerText(); left != "" {
+		t.Fatalf("composer not empty: %q", left)
+	}
+	e.Close()
+
+	e = fresh()
+	defer e.Close()
+	ch, err := e.VoiceStart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last VoiceEvent
+	var turns []VoiceTurn
+	convID := ""
+	muted := false
+	deadline := time.After(70 * time.Second)
+	ended := false
+	for !ended {
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				ended = true
+				break
+			}
+			last = ev
+			if ev.ConversationID != "" {
+				convID = ev.ConversationID
+			}
+			if ev.Turns != nil {
+				turns = ev.Turns
+			}
+			t.Logf("voice: %s turns=%d conv=%v", ev.State, len(ev.Turns), ev.ConversationID != "")
+			if !muted && len(turns) >= 2 && turns[len(turns)-1].Role == "assistant" {
+				muted = true
+				go func() {
+					t.Logf("mute: %v", e.VoiceMute(true))
+					t.Logf("unmute: %v", e.VoiceMute(false))
+					t.Logf("end: %v", e.VoiceEnd())
+				}()
+			}
+		case <-deadline:
+			t.Logf("end after deadline: %v", e.VoiceEnd())
+			deadline = nil
+		}
+	}
+	for _, tr := range turns {
+		t.Logf("turn %s: %q", tr.Role, tr.Text)
+	}
+	if convID != "" && os.Getenv("GPTTUI_LIVE_KEEP") == "1" {
+		t.Logf("kept test conversation %s: delete it after", convID)
+	} else if convID != "" {
+		defer func() {
+			if err := e.hideConversation(convID); err != nil {
+				t.Errorf("delete: %v", err)
+			}
+			// A deleted conversation answers 404 (the list is rate limited).
+			if _, err := e.Thread(convID); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
+				t.Fatalf("the test conversation is still there: %v", err)
+			}
+			t.Log("test conversation deleted")
+		}()
+	}
+	if last.State != "ended" || convID == "" || len(turns) < 2 || turns[0].Role != "user" || turns[1].Role != "assistant" {
+		t.Fatalf("voice: last=%+v conv=%q turns=%+v", last, convID, turns)
+	}
+
+	link, shareID, err := e.Share(convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("share: link ok=%v id ok=%v", strings.HasPrefix(link, "https://chatgpt.com/share/"), shareID != "")
+	if err := e.Unshare(shareID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.call("request", 30*time.Second, "GET", "/backend-api/share/"+shareID, nil)
+	t.Logf("share after unshare: %v", err)
+	if err == nil {
+		t.Error("the share link still answers")
 	}
 }

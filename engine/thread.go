@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -95,12 +96,11 @@ func parseThread(id, body string) (Thread, error) {
 		if !ok {
 			break
 		}
-		if m := n.Message; m != nil && !m.Metadata.Hidden && m.Content.Type == "text" &&
+		if m := n.Message; m != nil && !m.Metadata.Hidden && (m.Content.Type == "text" || m.Content.Type == "multimodal_text") &&
 			(m.Author.Role == "user" || m.Author.Role == "assistant") {
 			var parts []string
 			for _, p := range m.Content.Parts {
-				var s string
-				if json.Unmarshal(p, &s) == nil && s != "" {
+				if s := partText(p); s != "" {
 					parts = append(parts, s)
 				}
 			}
@@ -114,6 +114,39 @@ func parseThread(id, body string) (Thread, error) {
 		th.Messages[i], th.Messages[j] = th.Messages[j], th.Messages[i]
 	}
 	return th, nil
+}
+
+// partText is a text part: a plain string, or the transcript of a voice mode
+// turn ({"content_type":"audio_transcription","text":...}, in
+// multimodal_text messages). Images and other parts give "".
+func partText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var p struct {
+		Type string `json:"content_type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &p) == nil && p.Type == "audio_transcription" {
+		return strings.TrimSpace(p.Text)
+	}
+	return ""
+}
+
+// currentNode is the conversation's current_node: the message a share link
+// points at.
+func currentNode(body string) (string, error) {
+	var doc struct {
+		CurrentNode string `json:"current_node"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		return "", err
+	}
+	if doc.CurrentNode == "" {
+		return "", errors.New("this conversation has no messages to share")
+	}
+	return doc.CurrentNode, nil
 }
 
 func parseModels(body string) ([]Model, error) {

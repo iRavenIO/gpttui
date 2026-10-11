@@ -5,12 +5,21 @@ import (
 )
 
 func (m *window) key(k tea.KeyMsg) tea.Cmd {
-	if k.Type == tea.KeyRunes && len(k.Runes) > 1 && m.popup == popNone && !m.filtering && m.focus != paneComposer {
+	if m.ask != nil {
+		// a yes/no question takes the next key, wherever the focus is
+		return m.askKey(k)
+	}
+	if k.Type == tea.KeyRunes && len(k.Runes) > 1 && !k.Paste && m.popup == popNone && !m.filtering && m.focus != paneComposer {
 		// Keys typed fast arrive as one message ("1y"): take them one by
-		// one, as each may change where the next one goes.
+		// one, as each may change where the next one goes. A question
+		// (share's y/n) drops the rest: only a key typed after it answers.
+		// Pasted text is never taken as keys.
 		var cmds []tea.Cmd
 		for _, r := range k.Runes {
 			cmds = append(cmds, m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}, Alt: k.Alt}))
+			if m.ask != nil {
+				break
+			}
 		}
 		return tea.Batch(cmds...)
 	}
@@ -19,6 +28,9 @@ func (m *window) key(k tea.KeyMsg) tea.Cmd {
 		return m.helpKey(k)
 	case popCmdline:
 		return m.cmdlineKey(k)
+	}
+	if m.talk.on {
+		return m.voiceKey(k)
 	}
 	if m.filtering {
 		return m.filterKey(k)
@@ -97,6 +109,8 @@ func (m *window) composerKey(k tea.KeyMsg) tea.Cmd {
 	case "shift+tab":
 		m.leaveComposer(paneChat)
 		return nil
+	case "ctrl+d":
+		return m.dictate()
 	case "ctrl+c":
 		switch {
 		case m.streaming():
@@ -212,6 +226,12 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 		return m.readAloud()
 	case "s":
 		return m.stop()
+	case "S":
+		return m.share()
+	case "d":
+		return m.dictate()
+	case "v":
+		return m.voiceMode()
 	}
 	return nil
 }

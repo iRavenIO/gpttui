@@ -227,8 +227,204 @@ the browser running only if it was already running. SIGINT, SIGTERM and
 SIGHUP stop a running answer, close the page, shut a browser they started
 down and exit 130. Progress lines go to stderr.
 
-## Out of scope for phase 1
+## Phase 2: answer actions, share, dictation, voice mode
 
-Push-to-talk, live voice mode, file uploads, images, projects, packaging,
-susu skill. Design must not block them (Engine is the only place that
-touches the page).
+Kousha's two wishes (2026-10-11): (1) act on an answer: copy it, share it,
+have it read aloud; (2) talk to ChatGPT in its voice mode. Share means
+ChatGPT's own public share link (his choice).
+
+### Facts measured on 2026-10-11 (second spike)
+
+- The hidden Chrome sees the real microphones and speakers (PulseAudio /
+  CoreAudio). With `--use-fake-ui-for-media-stream` the mic permission is
+  granted without a prompt; it goes on hidden (headless) launches only, the
+  visible sign-in window asks as a browser does.
+  `--autoplay-policy=no-user-gesture-required` goes on every launch.
+- A recorded voice can replace the mic for tests:
+  `--use-fake-device-for-media-stream --use-file-for-fake-audio-capture=<wav>%noloop`
+  plus `--mute-audio` so nothing is heard. `testdata/mic-two-plus-two.wav`
+  (8 s silence, "Hello. What is two plus two? ...", silence) worked: voice
+  mode heard it and answered. The engine takes these flags from env
+  `GPTTUI_FAKE_MIC=<wav>` (tests only; it implies --mute-audio).
+- Composer buttons: `Dictate` (speech to text into the composer) on every
+  chat; `Start Voice` (live voice mode) ONLY on normal chats, not on
+  temporary chats.
+- During voice mode the page shows buttons `Turn off microphone` (toggles;
+  then `Turn on microphone`), `End Voice`, `Voice settings`.
+  The live transcript is in the page as turns: "You said:" + text,
+  "ChatGPT said:" + text (main element innerText; each turn is an article).
+  Voice mode uses `/realtime/...` and WebRTC; we do not touch those: the
+  page does the audio, we read the transcript from the DOM.
+- A voice conversation is a normal conversation afterwards (it gets a title
+  and is in the history).
+- Share link: `POST /backend-api/share/v2/create` with
+  `{"conversation_id","current_node_id","is_anonymous":true}` returns
+  `{share_id, share_url, title, is_public, ...}`. Delete with
+  `DELETE /backend-api/share/<share_id>` (200). `current_node_id` is the
+  conversation's `current_node` (from the conversation fetch).
+- Per message the page has `Copy`, `Read aloud`, `Share` buttons; we do not
+  click them: copy is ours, read aloud uses /backend-api/synthesize,
+  share uses the call above.
+
+### Facts measured on 2026-10-11 (building phase 2)
+
+- The page enables its composer buttons a moment after `load` (they are
+  `disabled` at first): click only an enabled button, waiting for it.
+- The composer is a ProseMirror `[contenteditable=true]` in the form (no
+  `#prompt-textarea` id once the page is up). ChatGPT keeps a draft per
+  chat: text left there is still there after a reload. Cleared with focus,
+  `execCommand('selectAll')`, `execCommand('delete')`.
+- `Start Voice` shows only while the composer is EMPTY (with text it is
+  `Send`), so VoiceStart and DictateStart clear the composer first.
+- Dictation: after `Dictate` the buttons are `Cancel dictation`,
+  `Stop dictation`, `Transcribe and send`. `Stop dictation` writes the
+  words into the composer within about a second and brings `Dictate` back.
+  The test recording came back as "Hello. What is two plus two? Please
+  answer in one short sentence."
+- Voice mode buttons: while connecting `Voice settings` and
+  `Turn on microphone` (no `End Voice` yet); then `Turn off microphone`,
+  `End Voice`, `Voice settings`. Muted: `Turn on microphone` instead of
+  `Turn off microphone`. Ended: `Start Voice` again. Nothing on the page
+  tells listening from speaking.
+- Transcript markup: no `article` and no `data-message-author-role` any
+  more. Each turn has a screen-reader heading `h4.sr-only` "You said:" or
+  "ChatGPT said:" (ChatGPT's also has `data-conversation-role="assistant"`);
+  the heading's parent holds the turn's text (label first). The user's
+  words appear as they are heard. ChatGPT's spoken answer is sometimes in
+  the page and sometimes not (after a reload it never is), so its text is
+  taken from the saved conversation when the page has none.
+- Voice turns are saved as `content_type: multimodal_text` with parts
+  `{"content_type":"audio_transcription","text":...,"direction":"in"|"out"}`
+  (the assistant's text may start with a space); `parseThread` reads them.
+- A new chat in voice mode lives at `/c/local-chatgpt%3A<uuid>` and gets its
+  real `/c/<id>` only when the session is saved, often after `End Voice`.
+  VoiceStart keeps watching the address and waits up to 15 s after the end.
+- Unshare is confirmed by `GET /backend-api/share/<share_id>` answering 404.
+  `GET /backend-api/shared_conversations?order=created` lists the account's
+  links (`items[].id`, `conversation_id`).
+- Delete: `PATCH /backend-api/conversation/<id>` `{"is_visible":false}`;
+  the conversation then answers 404. Listing conversations many times in a
+  row gets HTTP 429 for a minute or two.
+
+### Review fixes (2026-10-11)
+
+- After End Voice the page itself changes its address from
+  `/c/local-chatgpt:<uuid>` to `/c/<id>`; a read during that answers
+  "Inspected target navigated or closed". The engine turns such CDP texts
+  into `ErrPageChanged` (plain words), and the window tries the open after
+  voice mode once more after 1.5 s.
+- A 429 to the list once left the sidebar empty with nothing said. The
+  window now keeps the list on any list error, says why, and loads it again
+  after 30 s, 60 s, then every 120 s (one retry waiting at a time; other
+  list loads wait for it). Other 429s (a thread, share) are one plain
+  sentence, no retry loop.
+
+### Engine (additions)
+
+```go
+func (e *Engine) Share(conversationID string) (url, shareID string, err error)
+func (e *Engine) Unshare(shareID string) error
+// Dictation: the page records with the mic and transcribes; the text ends up
+// in the page's composer, which we read, clear, and return.
+func (e *Engine) DictateStart() error
+func (e *Engine) DictateStop() (string, error)
+// Voice mode on the current chat (refused on a temporary chat or a busy page).
+func (e *Engine) VoiceStart() (<-chan VoiceEvent, error)
+func (e *Engine) VoiceMute(muted bool) error
+func (e *Engine) VoiceEnd() error
+type VoiceEvent struct {
+    State string      // "connecting" | "listening" | "muted" | "ended" | "error"
+    Turns []VoiceTurn // the whole transcript so far
+    ConversationID string
+    Err error
+}
+type VoiceTurn struct{ Role, Text string } // "user" | "assistant"
+```
+
+The transcript is watched by a MutationObserver installed in the page
+(`voiceJS`) that emits through the `__gptEmit` binding (kind `voice`),
+debounced 150 ms, only when the snapshot changed, and at least every 3 s
+(Go puts the watcher in again after 10 s of silence). A snapshot has the
+path, the voice buttons present and every said-block. `onEvent` routes kind
+`voice` to the voice session only, never to an answer's pump. Go merges the
+page's turns with the saved conversation's (ChatGPT's spoken answers),
+counting only turns after the session started. Events carry Turns only
+when the transcript changed (nil on a state-only event); the last event is
+"ended" (or "error") with the whole transcript and the ConversationID,
+then the channel closes. The page has no sign of ChatGPT speaking, so
+there is no "speaking" state: an open microphone is "listening".
+
+Microphone safety (a hidden browser must never keep a live microphone):
+- The session is published right after VoiceStart takes the page lock, so
+  VoiceEnd can cancel a start: before Start Voice is clicked VoiceStart
+  returns `ErrVoiceCancelled`; after, the session ends it. VoiceEnd only
+  signals and waits until the session is over (nothing running: nil).
+- One way to end the page's voice session, `endVoicePage`: click End Voice
+  until Start Voice is back with no End Voice or microphone button (held
+  500 ms); if that takes over 5 s, load the page again (a new document
+  ends WebRTC and the microphone); with the connection lost, a new one is
+  used; if even that fails, the browser is closed. Every way out of a
+  session runs it (end, connect timeout, lost page, a failed or timed out
+  Start Voice click, any error).
+- "Ended" by the page itself: Start Voice back, or End Voice missing from
+  two snapshots at least 500 ms apart and from a direct read.
+- The page lock is released before the last event, so the window can open
+  the conversation as soon as it sees the end.
+- The page guards itself (`micWatchJS`): every connected gpttui sets
+  `window.__gptBeat` every 5 s; when the beats stop for 20 s (gpttui was
+  killed, the terminal died) the page clicks End Voice and Cancel dictation
+  by itself. Measured live 2026-10-11: after SIGKILL of the window during
+  voice mode the page ended voice mode 18 s later.
+- Dictation is idle, starting or on; DictateStop refuses while starting.
+  When Stop dictation cannot be clicked (or the words never land), it
+  clicks Cancel dictation, waits for Dictate, empties the composer; if
+  Dictate does not come back the page is loaded again.
+- Quitting closes the browser; one still up 5 s after Browser.close is
+  killed (the process group gpttui started, and every process whose
+  command line names the gpttui profile).
+
+The `__gpt.request` bridge refuses paths that do not start with
+`/backend-api/` (or hold `..` or `%2e`) and methods other than GET, POST,
+PATCH and DELETE. Conversation and share ids must match `^[A-Za-z0-9-]+$`
+(`CheckID`; the CLI checks before the browser starts).
+
+DictateStart/DictateStop and the whole voice session hold the page lock
+(a Send meanwhile gets ErrBusy). `CLI`: `gpttui share ID [--json]` prints
+the link and `share id: ...` (JSON: `url`, `share_id`); `gpttui unshare
+SHARE_ID`.
+
+Launch flags: hidden launches add `--use-fake-ui-for-media-stream`, every
+launch `--autoplay-policy=no-user-gesture-required`; `GPTTUI_FAKE_MIC=<wav>`
+(tests only) adds the fake device flags and `--mute-audio`. Flags apply at
+launch only, so the live test (`GPTTUI_LIVE_VOICE=1 go test -run
+TestLiveVoice ./engine/`) starts its own browser, a fresh one for
+dictation and for voice so the recording plays from its start; it deletes
+the conversation it made (`GPTTUI_LIVE_KEEP=1` keeps it).
+
+### Window (additions)
+
+- Action row under the selected answer: `Copy  Share  Read aloud  Code 1 2`
+  (clickable with the mouse; keys shown). Keys: `y` copy, `S` share,
+  `r` read aloud, `Ny` code.
+- `S` shares the open conversation: first a yes/no line "Make a public link
+  anyone can open? y/n" (it publishes); on yes the link is copied and shown.
+  `:unshare` removes the last link made in this window.
+- `d` dictation: starts recording (status "● listening  d stops"); `d` again
+  stops; the text is put into the composer (focused) to edit and send.
+- `v` voice mode (normal chats; on a temporary chat or the start screen it
+  starts a normal new chat first, saying so): a voice view in the chat pane
+  with the soot-sprite style state picture (connecting / listening / muted
+  / ending), the live transcript as chat bubbles, keys `m` mute/unmute, `v`
+  or Esc end. An end asked before VoiceStart answered is asked again once
+  the channel is there. When it ends the conversation is opened again (one
+  more try after 1.5 s if the page was changing its address or busy) so
+  the transcript stays; a chat with no title yet takes it from the list
+  (read again after 10 s if needed).
+- `S` needs one deliberate `y`: a single key, not pasted, not part of keys
+  that came together (the fast-key splitter stops at the question and
+  never splits pasted text).
+- Settings unchanged; read aloud stays `chatgpt|susu`.
+
+## Out of scope
+
+File uploads, images, projects, packaging, susu skill.

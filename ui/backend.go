@@ -4,7 +4,10 @@
 // Backend, so it builds and tests on its own.
 package ui
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // Conversation is one entry of the sidebar.
 type Conversation struct {
@@ -68,3 +71,50 @@ type Options struct {
 	HistoryPath string          // the ":" line's history ("" keeps none)
 	Quit        <-chan struct{} // closing it closes the window (a closed terminal)
 }
+
+// Sharer is optional: a Backend that can make ChatGPT's public share link
+// of a conversation implements it ("S", ":share", ":unshare").
+type Sharer interface {
+	Share(conversationID string) (url, shareID string, err error)
+	Unshare(shareID string) error
+}
+
+// Dictator is optional: a Backend that can turn speech into text for the
+// composer implements it ("d", ctrl+d in the composer).
+type Dictator interface {
+	DictateStart() error
+	DictateStop() (string, error)
+}
+
+// Voicer is optional: a Backend that can hold a live voice conversation
+// on the open chat implements it ("v", ":talk").
+type Voicer interface {
+	VoiceStart() (<-chan VoiceEvent, error)
+	VoiceMute(muted bool) error
+	VoiceEnd() error
+}
+
+// VoiceEvent is what voice mode reports. Turns is the whole transcript so
+// far; nil means it did not change.
+type VoiceEvent struct {
+	State          string // "connecting" | "listening" | "muted" | "ended" | "error"
+	Turns          []VoiceTurn
+	ConversationID string
+	Err            error
+}
+
+// VoiceTurn is one turn of the transcript. Role is "user" or "assistant".
+type VoiceTurn struct{ Role, Text string }
+
+// Errors a Backend gives that the window acts on (the adapter translates
+// the engine's to these).
+var (
+	// ErrBusy: the page is held by another request.
+	ErrBusy = errors.New("ChatGPT is still answering: wait for it, or stop it")
+	// ErrRateLimited: ChatGPT answered HTTP 429.
+	ErrRateLimited = errors.New("ChatGPT is limiting requests: wait a minute and try again")
+	// ErrPageChanged: the page was loading another address meanwhile.
+	ErrPageChanged = errors.New("the ChatGPT page was changing; try again")
+	// ErrVoiceCancelled: VoiceEnd came before voice mode had started.
+	ErrVoiceCancelled = errors.New("voice mode was cancelled")
+)

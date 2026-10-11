@@ -23,6 +23,10 @@ var commands = []struct{ name, args, help string }{
 	{"copy", "[N]", "copy the selected answer, or its code block N (also y, Ny)"},
 	{"read", "", "read the selected answer aloud, or stop (also r)"},
 	{"stop", "", "stop the answer being written (also s)"},
+	{"share", "", "make a public link to this conversation and copy it; asks first (also S)"},
+	{"unshare", "", "remove the last link made in this window; asks first"},
+	{"dictate", "", "dictate into the composer; again stops (also d, ctrl+d)"},
+	{"talk", "", "voice mode: talk with ChatGPT out loud; again ends it (also v)"},
 	{"search", "[TEXT]", "filter the conversations by title (also /)"},
 	{"reload", "", "load the conversations again"},
 	{"help", "", "every key and command (also ?)"},
@@ -239,6 +243,14 @@ func (m *window) execute(line string) tea.Cmd {
 		return m.readAloud()
 	case "stop":
 		return m.stop()
+	case "share":
+		return m.share()
+	case "unshare":
+		return m.unshare()
+	case "dictate":
+		return m.dictate()
+	case "talk":
+		return m.voiceMode()
 	case "search":
 		m.focus, m.filter, m.listSel, m.listTop = paneList, p.rest, 0, 0
 		m.filtering = p.rest == ""

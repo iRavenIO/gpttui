@@ -19,7 +19,7 @@ func Run(b Backend, opts Options) error {
 		mode = tk.ColorsTrue
 	}
 	m := newWindow(b, opts, newPalette(lipgloss.HasDarkBackground()), mode)
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
 	finished := make(chan struct{})
 	defer close(finished)
 	if opts.Quit != nil {
