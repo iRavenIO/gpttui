@@ -1,0 +1,296 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"gitlab.com/koushamad/gpttui/engine"
+)
+
+const usage = `gpttui: ChatGPT in the terminal
+
+  gpttui                   the window
+  gpttui login             sign in once (a window opens and closes itself once you are in)
+  gpttui setup [--update]  get the browser engine now (done by itself on the first run)
+  gpttui ask [--temp] [--chat ID] TEXT
+                           send TEXT and print the answer as it arrives
+  gpttui list [--json]     conversations, newest first
+  gpttui show ID [--json]  one conversation
+  gpttui models [--json]   the models this account can use
+  gpttui stop              shut the hidden browser down
+  gpttui version
+`
+
+// version is set at build time: -ldflags "-X main.version=v0.1.0".
+var version = "dev"
+
+func main() {
+	cmd := ""
+	if len(os.Args) > 1 {
+		cmd = os.Args[1]
+	}
+	args := os.Args[min(2, len(os.Args)):]
+	switch cmd {
+	case "":
+		if err := runWindow(); err != nil {
+			fail(err)
+		}
+	case "login":
+		if err := engine.Setup(false, printProgress); err != nil {
+			fail(err)
+		}
+		if err := login(); err != nil {
+			fail(err)
+		}
+		fmt.Println("Signed in. Run: gpttui")
+	case "setup":
+		if err := engine.Setup(len(args) > 0 && args[0] == "--update", printProgress); err != nil {
+			fail(err)
+		}
+		fmt.Println("browser engine ready")
+	case "ask":
+		ask(args)
+	case "list":
+		list(args)
+	case "show":
+		show(args)
+	case "models":
+		models(args)
+	case "stop":
+		// The window owns the engine while it is open; q in the window stops it.
+		if engine.WindowOpen() {
+			fail(errors.New("a gpttui window is using ChatGPT: quit it with q, which also stops the browser"))
+		}
+		engine.Shutdown()
+	case "-v", "--version", "version":
+		fmt.Println("gpttui", version)
+	case "-h", "--help", "help":
+		fmt.Print(usage)
+	default:
+		fmt.Print(usage)
+		os.Exit(2)
+	}
+}
+
+// login runs the sign-in window and says what is going on.
+func login() error {
+	ok, err := engine.Login(func() {
+		fmt.Println("gpttui: ChatGPT is open in a window. Sign in there; it closes by itself once you are in.")
+	})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("not signed in: the window was closed. Run gpttui login to try again")
+	}
+	return nil
+}
+
+// withEngine runs one command in a ChatGPT page of its own, so a gpttui
+// window's page is never touched, and closes that page afterwards. It
+// shuts the browser down again unless it was running before. Ctrl+C, a
+// kill or a closed terminal stop a running answer and clean up the same
+// way, then exit with 130.
+func withEngine(fn func(e *engine.Engine) error) {
+	if err := engine.Setup(false, printProgress); err != nil {
+		fail(err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	wasUp := engine.Running()
+	cleanup := func(e *engine.Engine) {
+		if e != nil {
+			e.Close()
+		}
+		if !wasUp {
+			engine.Shutdown()
+		}
+	}
+
+	var mu sync.Mutex
+	var cur *engine.Engine
+	done := make(chan error, 1)
+	go func() {
+		e, err := engine.StartTab(ctx)
+		if err != nil {
+			done <- err
+			return
+		}
+		mu.Lock()
+		cur = e
+		mu.Unlock()
+		err = signedIn(e)
+		if err == nil {
+			err = fn(e)
+		}
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		cleanup(cur)
+		if err != nil {
+			fail(err)
+		}
+	case <-ctx.Done():
+		mu.Lock()
+		e := cur
+		mu.Unlock()
+		if e != nil {
+			e.Stop()
+		}
+		// StartTab gives up on the cancelled ctx; wait a moment for it so
+		// its page is closed too.
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+		mu.Lock()
+		e = cur
+		mu.Unlock()
+		cleanup(e)
+		os.Exit(130)
+	}
+}
+
+func signedIn(e *engine.Engine) error {
+	ok, _, err := e.SignedIn()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return engine.ErrNotSignedIn
+	}
+	return nil
+}
+
+func ask(args []string) {
+	fs := flag.NewFlagSet("ask", flag.ExitOnError)
+	temp := fs.Bool("temp", false, "use a temporary chat (not kept in the history)")
+	chat := fs.String("chat", "", "continue this conversation")
+	fs.Parse(args)
+	text := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if text == "" {
+		fail(errors.New("nothing to ask: gpttui ask TEXT"))
+	}
+	withEngine(func(e *engine.Engine) error {
+		if *chat != "" {
+			if _, err := e.Open(*chat); err != nil {
+				return err
+			}
+		} else if err := e.New(*temp); err != nil {
+			return err
+		}
+		events, err := e.Send(text)
+		if err != nil {
+			return err
+		}
+		// Text is the whole answer so far: print only what is new.
+		printed := ""
+		for ev := range events {
+			if ev.Kind == "error" {
+				return ev.Err
+			}
+			if strings.HasPrefix(ev.Text, printed) {
+				fmt.Print(ev.Text[len(printed):])
+			} else {
+				fmt.Print("\n" + ev.Text)
+			}
+			printed = ev.Text
+			if ev.Kind == "done" {
+				break
+			}
+		}
+		fmt.Println()
+		return nil
+	})
+}
+
+func jsonFlag(name string, args []string) (*flag.FlagSet, *bool) {
+	fs := flag.NewFlagSet(name, flag.ExitOnError)
+	j := fs.Bool("json", false, "print JSON")
+	fs.Parse(args)
+	return fs, j
+}
+
+func printJSON(v any) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func list(args []string) {
+	_, asJSON := jsonFlag("list", args)
+	withEngine(func(e *engine.Engine) error {
+		convs, err := e.Conversations(0, 100)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return printJSON(convs)
+		}
+		for _, c := range convs {
+			fmt.Printf("%s  %s  %s\n", c.ID, c.Updated.Local().Format("2006-01-02 15:04"), c.Title)
+		}
+		return nil
+	})
+}
+
+func show(args []string) {
+	fs, asJSON := jsonFlag("show", args)
+	if fs.NArg() != 1 {
+		fail(errors.New("which conversation? gpttui show ID (gpttui list shows the IDs)"))
+	}
+	withEngine(func(e *engine.Engine) error {
+		t, err := e.Thread(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return printJSON(t)
+		}
+		fmt.Println(t.Title)
+		for _, m := range t.Messages {
+			who := "You"
+			if m.Role == "assistant" {
+				who = "ChatGPT"
+			}
+			fmt.Printf("\n%s (%s)\n%s\n", who, m.Created.Local().Format(time.DateTime), m.Text)
+		}
+		return nil
+	})
+}
+
+func models(args []string) {
+	_, asJSON := jsonFlag("models", args)
+	withEngine(func(e *engine.Engine) error {
+		ms, err := e.Models()
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return printJSON(ms)
+		}
+		for _, m := range ms {
+			fmt.Printf("%-24s %s\n", m.Slug, m.Title)
+		}
+		return nil
+	})
+}
+
+// printProgress goes to stderr, so it never mixes with an answer on stdout.
+func printProgress(s string) { fmt.Fprintln(os.Stderr, "gpttui: "+s) }
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "gpttui:", err)
+	os.Exit(1)
+}

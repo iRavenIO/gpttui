@@ -1,0 +1,268 @@
+package ui
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"gitlab.com/koushamad/tuikit/cmdline"
+)
+
+// The command line, as in vim: ":" and a command. Tab completes (the
+// commands, conversation titles, models, voices, code blocks), up and down
+// go through the history.
+
+// commands are the ":" commands with what they take and what they do.
+var commands = []struct{ name, args, help string }{
+	{"new", "", "a new chat (also n)"},
+	{"temp", "", "a new temporary chat, not saved in your history (also t)"},
+	{"open", "TITLE", "open the conversation with this title (tab completes)"},
+	{"model", "[SLUG]", "use this model for new chats; alone, list them"},
+	{"voice", "[NAME]", "the voice for reading aloud; alone, show it"},
+	{"copy", "[N]", "copy the selected answer, or its code block N (also y, Ny)"},
+	{"read", "", "read the selected answer aloud, or stop (also r)"},
+	{"stop", "", "stop the answer being written (also s)"},
+	{"search", "[TEXT]", "filter the conversations by title (also /)"},
+	{"reload", "", "load the conversations again"},
+	{"help", "", "every key and command (also ?)"},
+	{"quit", "", "leave gpttui (also q, :q)"},
+}
+
+// voices are ChatGPT's read aloud voices.
+var voices = []string{"arbor", "breeze", "cove", "ember", "juniper", "maple", "sol", "spruce", "vale"}
+
+func (m *window) openCmdline(text string) {
+	if m.cmd == nil {
+		m.cmd = cmdline.New(m.opts.HistoryPath)
+	}
+	m.popup = popCmdline
+	m.cmd.Open(text, m)
+}
+
+func (m *window) cmdlineKey(k tea.KeyMsg) tea.Cmd {
+	switch res, line := m.cmd.Key(k, m); res {
+	case cmdline.Run:
+		m.popup = popNone
+		return m.execute(line)
+	case cmdline.Closed:
+		m.popup = popNone
+	}
+	return nil
+}
+
+// Suggest is gpttui's side of the command line (cmdline.Provider).
+func (m *window) Suggest(l *cmdline.Line) ([]cmdline.Suggestion, int) {
+	word, from, _, fields := l.Word()
+	typing := word != ""
+	argN := len(fields)
+	if typing {
+		argN--
+	}
+	if argN == 0 {
+		var opts []cmdline.Suggestion
+		for _, c := range commands {
+			opts = append(opts, cmdline.Suggestion{Insert: c.name, Label: c.name, Detail: c.help})
+		}
+		if !typing {
+			return nil, from
+		}
+		return cmdline.Match(opts, word), from
+	}
+	switch fields[0] {
+	case "open":
+		// the whole rest of the line is the title
+		before := l.Before()
+		start := len([]rune("open")) + 1
+		for start < len([]rune(before)) && []rune(before)[start] == ' ' {
+			start++
+		}
+		q := fold(string([]rune(before)[min(start, len([]rune(before))):]))
+		var opts []cmdline.Suggestion
+		for _, c := range m.convs {
+			if c.Archived || c.Title == "" {
+				continue
+			}
+			if q == "" || strings.Contains(fold(c.Title), q) {
+				opts = append(opts, cmdline.Suggestion{Insert: c.Title, Label: c.Title, Detail: dateLabel(c.Updated), ID: c.ID})
+			}
+			if len(opts) == 50 {
+				break
+			}
+		}
+		return opts, start
+	case "model":
+		var opts []cmdline.Suggestion
+		for _, md := range m.models {
+			opts = append(opts, cmdline.Suggestion{Insert: md.Slug, Label: md.Slug, Detail: md.Title})
+		}
+		return cmdline.Match(opts, word), from
+	case "voice":
+		var opts []cmdline.Suggestion
+		for _, v := range voices {
+			opts = append(opts, cmdline.Suggestion{Insert: v, Label: v})
+		}
+		return cmdline.Match(opts, word), from
+	case "copy":
+		msg, ok := m.selected()
+		if !ok {
+			return nil, from
+		}
+		var opts []cmdline.Suggestion
+		for i, b := range codeBlocks(msg.Text) {
+			first := strings.SplitN(strings.TrimSpace(b.Body), "\n", 2)[0]
+			opts = append(opts, cmdline.Suggestion{Insert: strconv.Itoa(i + 1), Label: fmt.Sprintf("%d  %s", i+1, firstOf(b.Lang, "code")), Detail: first})
+		}
+		return cmdline.Match(opts, word), from
+	}
+	return nil, from
+}
+
+// Hint is the line under the prompt: what the command takes.
+func (m *window) Hint(text string) string {
+	f := strings.Fields(text)
+	if len(f) == 0 {
+		return "a command; tab lists them"
+	}
+	name := resolveCommand(f[0])
+	for _, c := range commands {
+		if c.name == name {
+			return strings.TrimSpace(":"+c.name+" "+c.args) + "  " + c.help
+		}
+	}
+	return ""
+}
+
+// resolveCommand turns a short name into the command (q, h, ...).
+func resolveCommand(name string) string {
+	switch name {
+	case "q", "q!", "qa", "exit":
+		return "quit"
+	case "h":
+		return "help"
+	case "n":
+		return "new"
+	case "t", "temporary":
+		return "temp"
+	case "o", "e":
+		return "open"
+	case "y":
+		return "copy"
+	}
+	var hits []string
+	for _, c := range commands {
+		if c.name == name {
+			return name
+		}
+		if strings.HasPrefix(c.name, name) {
+			hits = append(hits, c.name)
+		}
+	}
+	if len(hits) == 1 {
+		return hits[0]
+	}
+	return name
+}
+
+// parsed is one command line taken apart.
+type parsed struct {
+	name string
+	args []string
+	rest string // everything after the name, as typed
+}
+
+func parseCommand(line string) (parsed, error) {
+	line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), ":"))
+	args, err := cmdline.SplitArgs(line)
+	if err != nil {
+		return parsed{}, err
+	}
+	if len(args) == 0 {
+		return parsed{}, fmt.Errorf("no command")
+	}
+	rest := ""
+	if i := strings.IndexAny(line, " \t"); i >= 0 {
+		rest = strings.TrimSpace(line[i:])
+	}
+	return parsed{name: resolveCommand(args[0]), args: args[1:], rest: rest}, nil
+}
+
+func (m *window) execute(line string) tea.Cmd {
+	p, err := parseCommand(line)
+	if err != nil {
+		return m.fail(err)
+	}
+	switch p.name {
+	case "quit":
+		return m.quit()
+	case "help":
+		m.popup, m.helpTop = popHelp, 0
+	case "new":
+		return m.newChat(false)
+	case "temp":
+		return m.newChat(true)
+	case "open":
+		title := strings.Trim(p.rest, `"'`)
+		if title == "" {
+			return m.say(":open needs a title; tab lists them", true)
+		}
+		if m.cmd != nil {
+			if id := m.cmd.Picked[title]; id != "" {
+				return m.open(id)
+			}
+		}
+		if c, ok := m.findConversation(title); ok {
+			return m.open(c.ID)
+		}
+		return m.say(fmt.Sprintf("No conversation named %q among the loaded ones", title), true)
+	case "model":
+		if len(p.args) == 0 {
+			return m.setModel("")
+		}
+		return m.setModel(p.args[0])
+	case "voice":
+		if len(p.args) == 0 {
+			return m.say("Voice: "+firstOf(m.voice, "the account's"), false)
+		}
+		m.voice = strings.ToLower(p.args[0])
+		return m.say("Voice: "+m.voice, false)
+	case "copy":
+		if len(p.args) == 0 {
+			return m.copyAnswer()
+		}
+		n, err := strconv.Atoi(p.args[0])
+		if err != nil || n < 1 {
+			return m.say(":copy takes the number of a code block, as :copy 2", true)
+		}
+		return m.copyCode(n)
+	case "read":
+		return m.readAloud()
+	case "stop":
+		return m.stop()
+	case "search":
+		m.focus, m.filter, m.listSel, m.listTop = paneList, p.rest, 0, 0
+		m.filtering = p.rest == ""
+	case "reload":
+		return m.loadConvs(0)
+	default:
+		return m.say(fmt.Sprintf("Unknown command %q; press ? for the list", p.name), true)
+	}
+	return nil
+}
+
+// findConversation is the loaded conversation with this title: the same
+// title first, then one that contains it.
+func (m *window) findConversation(title string) (Conversation, bool) {
+	q := fold(title)
+	for _, c := range m.convs {
+		if fold(c.Title) == q {
+			return c, true
+		}
+	}
+	for _, c := range m.convs {
+		if strings.Contains(fold(c.Title), q) {
+			return c, true
+		}
+	}
+	return Conversation{}, false
+}

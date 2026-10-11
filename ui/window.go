@@ -1,0 +1,701 @@
+package ui
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/cursor"
+	"github.com/charmbracelet/bubbles/textarea"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"gitlab.com/koushamad/tuikit/clip"
+	"gitlab.com/koushamad/tuikit/cmdline"
+	tk "gitlab.com/koushamad/tuikit/ui"
+)
+
+const (
+	pageSize    = 28
+	renderEvery = 80 * time.Millisecond
+	statusFor   = 4 * time.Second
+)
+
+type pane int
+
+const (
+	paneList pane = iota
+	paneChat
+	paneComposer
+)
+
+// pageState is what holds ChatGPT's page: one request at a time.
+type pageState int
+
+const (
+	pageIdle pageState = iota
+	pageOpening
+	pageNewChat
+	pageStreaming
+)
+
+type popup int
+
+const (
+	popNone popup = iota
+	popHelp
+	popCmdline
+)
+
+// window is the Bubble Tea model.
+type window struct {
+	b     Backend
+	opts  Options
+	theme palette
+	mode  tk.ColorMode
+	md    *renderer
+
+	w, h  int
+	focus pane
+	popup popup
+
+	// sidebar
+	convs     []Conversation
+	more      bool // the last page was full: there may be more
+	loading   bool
+	listSel   int // index into visible()
+	listTop   int
+	filter    string
+	filtering bool
+
+	// chat
+	thread    Thread
+	temporary bool
+	msgSel    int  // index into thread.Messages, -1 for none
+	scroll    int  // first line of the chat shown
+	follow    bool // keep the end in view (while an answer streams)
+	reveal    bool // bring the selected message into view
+
+	// the page, and the answer being streamed
+	busy    pageState // what holds the page now
+	draft   string    // the text being sent, back to the composer if Send fails
+	sentAt  int       // where the messages added for it begin
+	events  <-chan Event
+	answer  string // the full answer as it arrives
+	dirty   bool   // answer changed since the last draw
+	ticking bool
+
+	// composer
+	ta textarea.Model
+
+	// status
+	status      string
+	bad         bool
+	statusSeq   int
+	email       string
+	signedIn    bool
+	signChecked bool // SignedIn has answered
+	model       string
+	models      []Model
+	voice       string
+
+	// keys
+	count   int
+	pendG   bool
+	cmd     *cmdline.Line
+	helpTop int
+
+	// read aloud
+	speech speech
+
+	// what the last View placed, for the mouse
+	hits []hit
+
+	// replaceable in tests
+	copyText func(string) error
+	sys      system
+}
+
+type hitKind int
+
+const (
+	hitConv hitKind = iota
+	hitMessage
+	hitComposer
+	hitList
+	hitChat
+)
+
+type hit struct {
+	x, y, w, h int
+	kind       hitKind
+	index      int
+}
+
+func newWindow(b Backend, opts Options, theme palette, mode tk.ColorMode) *window {
+	ta := textarea.New()
+	ta.ShowLineNumbers = false
+	ta.Prompt = ""
+	ta.Placeholder = "Message ChatGPT"
+	ta.CharLimit = 0
+	ta.KeyMap.InsertNewline.SetKeys("alt+enter", "ctrl+j")
+	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	ta.FocusedStyle.Base = lipgloss.NewStyle()
+	ta.BlurredStyle.Base = lipgloss.NewStyle()
+	ta.FocusedStyle.Placeholder = lipgloss.NewStyle().Faint(true)
+	ta.BlurredStyle.Placeholder = lipgloss.NewStyle().Faint(true)
+	ta.Cursor.SetMode(cursor.CursorStatic)
+	ta.SetHeight(1)
+	if opts.ReadAloud == "" {
+		opts.ReadAloud = "chatgpt"
+	}
+	return &window{
+		b: b, opts: opts, theme: theme, mode: mode,
+		md:       newRenderer(mode, theme.Dark),
+		ta:       ta,
+		msgSel:   -1,
+		follow:   true,
+		model:    opts.Model,
+		voice:    opts.Voice,
+		copyText: clip.Copy,
+		sys:      realSystem{},
+	}
+}
+
+// --- messages --------------------------------------------------------------------
+
+type convsMsg struct {
+	offset int
+	items  []Conversation
+	err    error
+}
+
+type signedInMsg struct {
+	ok    bool
+	email string
+	err   error
+}
+
+type modelsMsg struct {
+	models []Model
+	err    error
+}
+
+type threadMsg struct {
+	t   Thread
+	err error
+}
+
+type newChatMsg struct {
+	temporary bool
+	err       error
+}
+
+type sentMsg struct {
+	ch  <-chan Event
+	err error
+}
+
+type eventMsg struct {
+	ev Event
+	ok bool // false: the channel closed
+}
+
+type renderTickMsg struct{}
+
+type statusMsg struct {
+	text string
+	bad  bool
+}
+
+type statusClearMsg struct{ seq int }
+
+func (m *window) loadConvs(offset int) tea.Cmd {
+	m.loading = true
+	b := m.b
+	return func() tea.Msg {
+		items, err := b.Conversations(offset, pageSize)
+		return convsMsg{offset: offset, items: items, err: err}
+	}
+}
+
+func (m *window) Init() tea.Cmd {
+	b := m.b
+	return tea.Batch(
+		m.loadConvs(0),
+		func() tea.Msg {
+			ok, email, err := b.SignedIn()
+			return signedInMsg{ok, email, err}
+		},
+		func() tea.Msg {
+			ms, err := b.Models()
+			return modelsMsg{ms, err}
+		},
+	)
+}
+
+// say puts a message in the status line for a few seconds.
+func (m *window) say(text string, bad bool) tea.Cmd {
+	m.status, m.bad = text, bad
+	m.statusSeq++
+	seq := m.statusSeq
+	return tea.Tick(statusFor, func(time.Time) tea.Msg { return statusClearMsg{seq} })
+}
+
+func (m *window) fail(err error) tea.Cmd {
+	if err == nil {
+		return nil
+	}
+	return m.say(plainError(err), true)
+}
+
+// plainError is err as one sentence for the status line.
+func plainError(err error) string {
+	s := strings.TrimSpace(err.Error())
+	if s == "" {
+		return "Something went wrong."
+	}
+	s = strings.ToUpper(s[:1]) + s[1:]
+	if !strings.HasSuffix(s, ".") && !strings.HasSuffix(s, "?") && !strings.HasSuffix(s, "!") {
+		s += "."
+	}
+	return strings.ReplaceAll(s, "\n", " ")
+}
+
+func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+		return m, nil
+	case tea.KeyMsg:
+		return m, m.key(msg)
+	case tea.MouseMsg:
+		return m, m.mouse(msg)
+	case convsMsg:
+		m.loading = false
+		if msg.err != nil {
+			return m, m.fail(msg.err)
+		}
+		m.mergeConvs(msg.offset, msg.items)
+		m.more = len(msg.items) >= pageSize
+		return m, nil
+	case signedInMsg:
+		m.signChecked, m.signedIn, m.email = true, msg.ok, msg.email
+		return m, m.fail(msg.err)
+	case modelsMsg:
+		if msg.err == nil {
+			m.models = msg.models
+		}
+		return m, nil
+	case threadMsg:
+		if m.busy != pageOpening {
+			return m, nil // never over an answer being written
+		}
+		m.busy = pageIdle
+		if msg.err != nil {
+			return m, m.fail(msg.err)
+		}
+		m.thread, m.temporary = msg.t, false
+		m.msgSel = len(m.thread.Messages) - 1
+		m.follow, m.scroll = true, 0
+		return m, nil
+	case newChatMsg:
+		if m.busy != pageNewChat {
+			return m, nil
+		}
+		m.busy = pageIdle
+		if msg.err != nil {
+			return m, m.fail(msg.err)
+		}
+		m.thread, m.temporary, m.msgSel, m.scroll, m.follow = Thread{}, msg.temporary, -1, 0, true
+		m.focusComposer()
+		if msg.temporary {
+			return m, m.say("New temporary chat: it is not saved in your history", false)
+		}
+		return m, m.say("New chat", false)
+	case sentMsg:
+		if !m.streaming() {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.unsend()
+			return m, m.fail(msg.err)
+		}
+		m.events = msg.ch
+		return m, waitEvent(msg.ch)
+	case eventMsg:
+		return m, m.event(msg)
+	case renderTickMsg:
+		m.ticking = false
+		if m.dirty {
+			m.showAnswer()
+		}
+		return m, nil
+	case statusMsg:
+		return m, m.say(msg.text, msg.bad)
+	case statusClearMsg:
+		if msg.seq == m.statusSeq {
+			m.status, m.bad = "", false
+		}
+		return m, nil
+	case modelSetMsg:
+		m.model = msg.slug
+		return m, m.say("Model: "+msg.slug, false)
+	case speechMsg:
+		return m, m.speechUpdate(msg)
+	}
+	return m, nil
+}
+
+// mergeConvs takes a page of conversations: the first page replaces what
+// was loaded, later ones add to it. Pinned ones go first.
+func (m *window) mergeConvs(offset int, items []Conversation) {
+	var keepID string
+	if v := m.visible(); m.listSel < len(v) {
+		keepID = m.convs[v[m.listSel]].ID
+	}
+	if offset == 0 {
+		rest := []Conversation{}
+		if len(m.convs) > len(items) {
+			seen := map[string]bool{}
+			for _, c := range items {
+				seen[c.ID] = true
+			}
+			for _, c := range m.convs[len(items):] {
+				if !seen[c.ID] {
+					rest = append(rest, c)
+				}
+			}
+		}
+		m.convs = append(append([]Conversation{}, items...), rest...)
+	} else {
+		seen := map[string]bool{}
+		for _, c := range m.convs {
+			seen[c.ID] = true
+		}
+		for _, c := range items {
+			if !seen[c.ID] {
+				m.convs = append(m.convs, c)
+			}
+		}
+	}
+	sort.SliceStable(m.convs, func(i, j int) bool { return m.convs[i].Pinned && !m.convs[j].Pinned })
+	if keepID != "" {
+		for i, idx := range m.visible() {
+			if m.convs[idx].ID == keepID {
+				m.listSel = i
+			}
+		}
+	}
+}
+
+// visible are the indexes of the conversations the filter lets through.
+func (m *window) visible() []int {
+	var out []int
+	q := fold(m.filter)
+	for i, c := range m.convs {
+		if c.Archived {
+			continue
+		}
+		if q == "" || strings.Contains(fold(c.Title), q) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// fold makes a title comparable: lower case, and the Arabic forms of
+// Persian letters as the Persian ones.
+func fold(s string) string {
+	return strings.NewReplacer("ي", "ی", "ك", "ک", "ى", "ی", "ة", "ه", "‌", " ").Replace(strings.ToLower(strings.TrimSpace(s)))
+}
+
+// --- sending and streaming -----------------------------------------------------------
+
+func waitEvent(ch <-chan Event) tea.Cmd {
+	return func() tea.Msg {
+		ev, ok := <-ch
+		return eventMsg{ev: ev, ok: ok}
+	}
+}
+
+func (m *window) send() tea.Cmd {
+	text := strings.TrimSpace(m.ta.Value())
+	if text == "" {
+		return nil
+	}
+	if why := m.pageBusy(); why != "" {
+		return m.say(why, true)
+	}
+	m.draft, m.sentAt = m.ta.Value(), len(m.thread.Messages)
+	m.ta.Reset()
+	now := time.Now()
+	m.thread.Messages = append(m.thread.Messages,
+		Message{Role: "user", Text: text, Created: now},
+		Message{Role: "assistant", Created: now})
+	m.msgSel = len(m.thread.Messages) - 1
+	m.busy, m.answer, m.dirty, m.follow = pageStreaming, "", false, true
+	m.ta.Blur()
+	b := m.b
+	return func() tea.Msg {
+		ch, err := b.Send(text)
+		return sentMsg{ch: ch, err: err}
+	}
+}
+
+// unsend takes back a message Send refused: it leaves the thread and its
+// text goes back into the composer.
+func (m *window) unsend() {
+	if m.sentAt <= len(m.thread.Messages) {
+		m.thread.Messages = m.thread.Messages[:m.sentAt]
+	}
+	m.msgSel = len(m.thread.Messages) - 1
+	m.busy, m.events, m.dirty = pageIdle, nil, false
+	m.ta.SetValue(m.draft)
+	m.draft = ""
+	m.focusComposer()
+}
+
+// event takes one Event of the answer being streamed.
+func (m *window) event(msg eventMsg) tea.Cmd {
+	if !m.streaming() {
+		return nil
+	}
+	if !msg.ok {
+		m.finishAnswer()
+		return nil
+	}
+	ev := msg.ev
+	if ev.ConversationID != "" && m.thread.ID == "" {
+		m.thread.ID = ev.ConversationID
+	}
+	if p := m.placeholder(); ev.MessageID != "" && p != nil {
+		p.ID = ev.MessageID
+	}
+	switch ev.Kind {
+	case "error":
+		if ev.Text != "" {
+			m.answer = ev.Text
+		}
+		m.finishAnswer()
+		if ev.Err == nil {
+			ev.Err = errors.New("the answer stopped with an error")
+		}
+		return m.fail(ev.Err)
+	case "done":
+		if ev.Text != "" {
+			m.answer = ev.Text
+		}
+		m.finishAnswer()
+		if m.temporary {
+			return nil
+		}
+		return m.loadConvs(0)
+	}
+	if ev.Text != m.answer {
+		m.answer, m.dirty = ev.Text, true
+	}
+	cmds := []tea.Cmd{waitEvent(m.events)}
+	if m.dirty && !m.ticking {
+		m.ticking = true
+		cmds = append(cmds, tea.Tick(renderEvery, func(time.Time) tea.Msg { return renderTickMsg{} }))
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *window) streaming() bool { return m.busy == pageStreaming }
+
+// pageBusy says why the page cannot take another request now, or "".
+func (m *window) pageBusy() string {
+	switch m.busy {
+	case pageOpening:
+		return "Wait: a conversation is opening"
+	case pageNewChat:
+		return "Wait: a new chat is opening"
+	case pageStreaming:
+		return "Wait for the answer, or press s to stop it"
+	}
+	return ""
+}
+
+// placeholder is the answer being written: the last message while it is
+// the assistant's during a stream, else nil.
+func (m *window) placeholder() *Message {
+	n := len(m.thread.Messages)
+	if !m.streaming() || n != m.sentAt+2 || m.thread.Messages[n-1].Role != "assistant" {
+		return nil
+	}
+	return &m.thread.Messages[n-1]
+}
+
+// showAnswer puts the answer so far in the thread (at most every
+// renderEvery, so a fast stream stays smooth).
+func (m *window) showAnswer() {
+	if p := m.placeholder(); p != nil {
+		p.Text = m.answer
+	}
+	m.dirty = false
+}
+
+// finishAnswer ends the stream with what arrived; an empty answer leaves.
+func (m *window) finishAnswer() {
+	if !m.streaming() {
+		return
+	}
+	m.showAnswer()
+	if p := m.placeholder(); p != nil && strings.TrimSpace(p.Text) == "" {
+		m.thread.Messages = m.thread.Messages[:len(m.thread.Messages)-1]
+		m.msgSel = len(m.thread.Messages) - 1
+	}
+	m.busy, m.events, m.dirty = pageIdle, nil, false
+	if m.focus == paneComposer {
+		m.ta.Focus()
+	}
+}
+
+func (m *window) stop() tea.Cmd {
+	if !m.streaming() {
+		return m.say("Nothing is being written", false)
+	}
+	b := m.b
+	return func() tea.Msg {
+		if err := b.Stop(); err != nil {
+			return statusMsg{plainError(err), true}
+		}
+		return statusMsg{"Stopped", false}
+	}
+}
+
+// --- focus ---------------------------------------------------------------------------
+
+func (m *window) focusComposer() {
+	m.focus = paneComposer
+	if !m.streaming() {
+		m.ta.Focus()
+	}
+}
+
+func (m *window) leaveComposer(to pane) {
+	m.ta.Blur()
+	m.focus = to
+}
+
+// --- copying -------------------------------------------------------------------------
+
+// selected is the selected message, or the last answer.
+func (m *window) selected() (Message, bool) {
+	if m.msgSel >= 0 && m.msgSel < len(m.thread.Messages) {
+		return m.thread.Messages[m.msgSel], true
+	}
+	for i := len(m.thread.Messages) - 1; i >= 0; i-- {
+		if m.thread.Messages[i].Role == "assistant" {
+			return m.thread.Messages[i], true
+		}
+	}
+	return Message{}, false
+}
+
+func (m *window) copyAnswer() tea.Cmd {
+	msg, ok := m.selected()
+	if !ok || strings.TrimSpace(msg.Text) == "" {
+		return m.say("Nothing to copy: choose a message first", true)
+	}
+	if err := m.copyText(msg.Text); err != nil {
+		return m.fail(err)
+	}
+	if msg.Role == "user" {
+		return m.say("Copied your message", false)
+	}
+	return m.say("Copied answer", false)
+}
+
+// copyCode copies block n (from 1) of the selected message; 0 is its last.
+func (m *window) copyCode(n int) tea.Cmd {
+	msg, ok := m.selected()
+	if !ok {
+		return m.say("Nothing to copy: choose a message first", true)
+	}
+	blocks := codeBlocks(msg.Text)
+	if len(blocks) == 0 {
+		return m.say("This message has no code blocks", true)
+	}
+	if n == 0 {
+		n = len(blocks)
+	}
+	if n < 1 || n > len(blocks) {
+		return m.say(fmt.Sprintf("There is no code block %d; this message has %s", n, plural(len(blocks), "code block")), true)
+	}
+	if err := m.copyText(blocks[n-1].Body); err != nil {
+		return m.fail(err)
+	}
+	return m.say(fmt.Sprintf("Copied code block %d", n), false)
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// --- opening -------------------------------------------------------------------------
+
+func (m *window) open(id string) tea.Cmd {
+	if why := m.pageBusy(); why != "" {
+		return m.say(why, true)
+	}
+	m.busy = pageOpening
+	b := m.b
+	return func() tea.Msg {
+		t, err := b.Open(id)
+		return threadMsg{t, err}
+	}
+}
+
+func (m *window) newChat(temporary bool) tea.Cmd {
+	if why := m.pageBusy(); why != "" {
+		return m.say(why, true)
+	}
+	m.busy = pageNewChat
+	b := m.b
+	return func() tea.Msg {
+		return newChatMsg{temporary, b.New(temporary)}
+	}
+}
+
+func (m *window) setModel(slug string) tea.Cmd {
+	if slug == "" {
+		if len(m.models) == 0 {
+			return m.say("No models are known yet", true)
+		}
+		var names []string
+		for _, md := range m.models {
+			names = append(names, md.Slug)
+		}
+		return m.say("Models: "+strings.Join(names, ", "), false)
+	}
+	if len(m.models) > 0 {
+		found := false
+		for _, md := range m.models {
+			if md.Slug == slug {
+				found = true
+			}
+		}
+		if !found {
+			return m.say(fmt.Sprintf("There is no model %q; :model and tab lists them", slug), true)
+		}
+	}
+	setter, ok := m.b.(ModelSetter)
+	if !ok {
+		return m.say("Choosing the model is not possible yet", true)
+	}
+	return func() tea.Msg {
+		if err := setter.SetModel(slug); err != nil {
+			return statusMsg{plainError(err), true}
+		}
+		return modelSetMsg{slug}
+	}
+}
+
+type modelSetMsg struct{ slug string }

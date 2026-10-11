@@ -1,0 +1,667 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/mattn/go-runewidth"
+	tk "gitlab.com/koushamad/tuikit/ui"
+)
+
+// The look: a toolbar on top, the conversations in a rounded panel on the
+// left, the chat in one on the right with the composer under it, and a
+// status line. Your messages are bubbles on the right; answers run the
+// width of the pane with a thin bar on their left, which turns the accent
+// colour when the answer is selected.
+
+func (m *window) narrow() bool { return m.w < 90 }
+
+func (m *window) listW() int {
+	if m.narrow() {
+		return m.w
+	}
+	return min(42, max(30, m.w/4))
+}
+
+func (m *window) listRows() int { return max(1, m.h-4) }
+
+// composerRows is how many rows the text to send takes (1 to 8).
+func (m *window) composerRows(width int) int {
+	rows := 0
+	for _, l := range strings.Split(m.ta.Value(), "\n") {
+		rows += max(1, (runewidth.StringWidth(l)+width-1)/max(1, width))
+	}
+	return max(1, min(8, rows))
+}
+
+// chat geometry: x, y, w, h of the chat panel and the composer panel.
+func (m *window) chatBox() (x, y, w, h, cy, ch int) {
+	x = m.listW()
+	if m.narrow() {
+		x = 0
+	}
+	w = m.w - x
+	rows := m.composerRows(max(1, w-4))
+	ch = rows + 2
+	y = 1
+	h = m.h - 2 - ch
+	cy = y + h
+	return
+}
+
+func (m *window) chatRows() int {
+	_, _, _, h, _, _ := m.chatBox()
+	return max(1, h-2)
+}
+
+func (m *window) View() string {
+	m.hits = m.hits[:0]
+	if m.w == 0 || m.h == 0 {
+		return ""
+	}
+	cv := tk.NewCanvas(m.w, m.h)
+	if m.w < 50 || m.h < 12 {
+		cv.Text(0, 0, "gpttui needs a window of at least 50x12.", tk.Style{}, m.w)
+		return cv.Render(m.mode)
+	}
+	m.drawToolbar(cv)
+	showList := !m.narrow() || m.focus == paneList
+	showChat := !m.narrow() || m.focus != paneList
+	if showList {
+		lw := m.listW()
+		m.panel(cv, 0, 1, lw, m.h-2, "Chats", m.listCount(), m.focus == paneList)
+		m.drawList(cv, 1, 2, lw-2, m.h-4)
+	}
+	if showChat {
+		x, y, w, h, cy, ch := m.chatBox()
+		m.drawChat(cv, x, y, w, h)
+		m.drawComposer(cv, x, cy, w, ch)
+	}
+	m.drawStatus(cv)
+	switch m.popup {
+	case popHelp:
+		m.drawHelp(cv)
+	case popCmdline:
+		m.cmd.Draw(cv, m.theme.Pop(), m.theme.Sel())
+	}
+	return cv.Render(m.mode)
+}
+
+func (m *window) listCount() string {
+	if len(m.convs) == 0 {
+		return ""
+	}
+	if m.filter != "" {
+		return fmt.Sprintf("%d found", len(m.visible()))
+	}
+	// the backend's total is not reliable: count what is loaded
+	if m.more {
+		return fmt.Sprintf("%d+", len(m.convs))
+	}
+	return fmt.Sprintf("%d", len(m.convs))
+}
+
+// panel draws a rounded box with a title in its top border, in the accent
+// colour when it has the focus.
+func (m *window) panel(cv *tk.Canvas, x, y, w, h int, title, right string, focused bool) {
+	frame := tk.Style{FG: m.theme.Line()}
+	ts := tk.Style{Faint: true, Bold: true}
+	if focused {
+		frame = tk.Style{FG: m.theme.Accent()}
+		ts = tk.Style{FG: m.theme.Accent(), Bold: true}
+	}
+	cv.Box(x, y, w, h, frame, tk.Style{})
+	used := 0
+	if title != "" && w > 8 {
+		used = cv.Text(x+2, y, " "+title+" ", ts, w-6)
+	}
+	if right != "" && w > used+12 {
+		rw := runewidth.StringWidth(right) + 2
+		cv.Text(x+w-rw-2, y, " "+right+" ", tk.Style{Faint: true}, rw)
+	}
+}
+
+func (m *window) drawToolbar(cv *tk.Canvas) {
+	n := cv.Text(1, 0, "ChatGPT", tk.Style{Bold: true}, 12)
+	x := n + 3
+	if m.temporary {
+		x += cv.Text(x, 0, " Temporary ", tk.Style{BG: m.theme.Orange(), FG: tk.ReadableOn(m.theme.Orange()), Bold: true}, 12) + 2
+	}
+	if m.streaming() {
+		cv.Text(x, 0, "● writing  s stops", tk.Style{FG: m.theme.Accent()}, 24)
+	}
+	// the search field over the sidebar, as in Messages
+	if !m.narrow() || m.focus == paneList {
+		search, st := "⌕ Search  /", tk.Style{Faint: true}
+		if m.filtering || m.filter != "" {
+			search = "⌕ " + m.filter
+			if m.filtering {
+				search += "▏"
+			}
+			st = tk.Style{BG: m.theme.Sel()}
+		}
+		w := max(12, min(m.listW()-12, 28))
+		sx := m.listW() - w - 1
+		if m.narrow() {
+			sx = m.w - w - 1
+		}
+		if sx > x+20 || !m.streaming() {
+			cv.Fill(sx, 0, w, 1, st)
+			cv.Text(sx+1, 0, search, st, w-2)
+		}
+	}
+	// what is being read aloud, on the right
+	if s := m.speakingLabel(); s != "" {
+		cv.TextRight(0, 0, m.w-1, s, tk.Style{FG: m.theme.Accent(), Bold: true})
+	}
+}
+
+func (m *window) speakingLabel() string {
+	switch m.speech.state {
+	case speechPreparing:
+		return "◌ getting the voice  r stops"
+	case speechPlaying:
+		return "♪ reading aloud  r stops"
+	}
+	return ""
+}
+
+// --- the sidebar -----------------------------------------------------------------
+
+func (m *window) drawList(cv *tk.Canvas, x, y, w, h int) {
+	v := m.visible()
+	if len(v) == 0 {
+		msg := "No conversations yet"
+		switch {
+		case m.loading:
+			msg = "Loading…"
+		case m.filter != "":
+			msg = "No title matches"
+		}
+		cv.Text(x+max(0, (w-runewidth.StringWidth(msg))/2), y+h/2, msg, tk.Style{Faint: true}, w)
+		return
+	}
+	m.listSel = max(0, min(m.listSel, len(v)-1))
+	if m.listSel < m.listTop {
+		m.listTop = m.listSel
+	}
+	if m.listSel >= m.listTop+h {
+		m.listTop = m.listSel - h + 1
+	}
+	m.listTop = max(0, min(m.listTop, len(v)-h))
+	for row := 0; row < h && m.listTop+row < len(v); row++ {
+		i := m.listTop + row
+		c := m.convs[v[i]]
+		ly := y + row
+		st := tk.Style{}
+		dateSt := tk.Style{Faint: true}
+		if i == m.listSel {
+			if m.focus == paneList {
+				st = tk.Style{BG: m.theme.Accent(), FG: tk.ReadableOn(m.theme.Accent())}
+				dateSt = st
+			} else {
+				st = tk.Style{BG: m.theme.Sel()}
+				dateSt = tk.Style{BG: m.theme.Sel(), Faint: true}
+			}
+			cv.Fill(x, ly, w, 1, st)
+		}
+		if c.ID == m.thread.ID && m.thread.ID != "" {
+			st.Bold = true
+		}
+		date := dateLabel(c.Updated)
+		dw := runewidth.StringWidth(date)
+		tx := x + 1
+		if c.Pinned {
+			pin := tk.Style{FG: m.theme.Orange(), BG: st.BG}
+			if i == m.listSel && m.focus == paneList {
+				pin.FG = st.FG
+			}
+			cv.Text(tx, ly, "◆", pin, 1)
+			tx += 2
+		}
+		title := firstOf(strings.TrimSpace(c.Title), "New chat")
+		drawn, _ := visualFit(title, max(1, x+w-tx-dw-2))
+		drawRunes(cv, tx, ly, drawn, st)
+		if dw > 0 && w > 24 {
+			cv.Text(x+w-dw-1, ly, date, dateSt, dw)
+		}
+		m.hits = append(m.hits, hit{x: x, y: ly, w: w, h: 1, kind: hitConv, index: i})
+	}
+	if m.more && m.listTop+h >= len(v) {
+		cv.TextRight(x, y+h-1, w-1, "↓ more", tk.Style{Faint: true})
+	}
+	m.hits = append(m.hits, hit{x: x, y: y, w: w, h: h, kind: hitList})
+}
+
+// visualFit is s as it is drawn (shaped and in visual order when it is
+// right-to-left), cut with an ellipsis to at most w cells, and its width.
+// The width is measured on the drawn text: shaping joins letters (lam-alef)
+// and drops joiners, so the logical width says nothing about the columns
+// used, and the date after a Persian title would not line up.
+func visualFit(s string, w int) (string, int) {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	for n := w; n > 0; n-- {
+		cut := s
+		if runewidth.StringWidth(s) > n {
+			cut = runewidth.Truncate(s, n, "…")
+		}
+		v := tk.Visual(cut)
+		if vw := drawnWidth(v); vw <= w {
+			return v, vw
+		}
+	}
+	return "", 0
+}
+
+// drawnWidth is the cells drawRunes uses for s.
+func drawnWidth(s string) int {
+	n := 0
+	for _, r := range s {
+		n += runewidth.RuneWidth(r)
+	}
+	return n
+}
+
+// drawRunes puts already visual text cell by cell; Canvas.Text would
+// reorder it a second time.
+func drawRunes(cv *tk.Canvas, x, y int, s string, st tk.Style) {
+	for _, r := range s {
+		if rw := runewidth.RuneWidth(r); rw > 0 {
+			cv.Set(x, y, r, st)
+			x += rw
+		}
+	}
+}
+
+// dateLabel is a short date: the time today, the weekday this week, the
+// day this year, else the year.
+func dateLabel(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	now := time.Now()
+	t = t.Local()
+	y1, m1, d1 := now.Date()
+	y2, m2, d2 := t.Date()
+	switch {
+	case y1 == y2 && m1 == m2 && d1 == d2:
+		return t.Format("15:04")
+	case now.Sub(t) < 6*24*time.Hour && now.After(t):
+		return t.Format("Mon")
+	case y1 == y2:
+		return t.Format("Jan 2")
+	}
+	return t.Format("2006")
+}
+
+// --- the chat --------------------------------------------------------------------
+
+type lineKind int
+
+const (
+	lineGap lineKind = iota
+	lineName
+	lineBubbleTop
+	lineBubble
+	lineBubbleBottom
+	lineAnswer
+	lineCode
+	lineWriting
+)
+
+// chatLine is one row of the chat.
+type chatLine struct {
+	kind  lineKind
+	text  string // with colour codes for lineAnswer
+	msg   int
+	bw    int // bubble width
+	block int // code block number
+	lang  string
+}
+
+func (m *window) bubbleMax(w int) int { return max(20, w*4/5) }
+
+// layout is the thread as rows at width w (inside the panel).
+func (m *window) layout(w int) []chatLine {
+	var out []chatLine
+	for i, msg := range m.thread.Messages {
+		if i > 0 {
+			out = append(out, chatLine{kind: lineGap, msg: -1})
+		}
+		if msg.Role == "user" {
+			out = append(out, chatLine{kind: lineName, text: "You", msg: i})
+			inner := m.bubbleMax(w) - 4
+			lines := tk.Wrap(msg.Text, inner)
+			bw := 0
+			for _, l := range lines {
+				bw = max(bw, runewidth.StringWidth(l))
+			}
+			bw += 4
+			out = append(out, chatLine{kind: lineBubbleTop, msg: i, bw: bw})
+			for _, l := range lines {
+				out = append(out, chatLine{kind: lineBubble, text: l, msg: i, bw: bw})
+			}
+			out = append(out, chatLine{kind: lineBubbleBottom, msg: i, bw: bw})
+			continue
+		}
+		out = append(out, chatLine{kind: lineName, text: "ChatGPT", msg: i})
+		streamingThis := m.streaming() && i == len(m.thread.Messages)-1
+		if strings.TrimSpace(msg.Text) == "" {
+			if streamingThis {
+				out = append(out, chatLine{kind: lineWriting, msg: i})
+			}
+			continue
+		}
+		blocks := codeBlocks(msg.Text)
+		for _, l := range m.md.lines(msg.Text, max(10, w-3)) {
+			if sm := codeMarkRe.FindStringSubmatch(stripANSI(l)); sm != nil {
+				n := 0
+				fmt.Sscanf(sm[1], "%d", &n)
+				lang := ""
+				if n >= 1 && n <= len(blocks) {
+					lang = blocks[n-1].Lang
+				}
+				out = append(out, chatLine{kind: lineCode, msg: i, block: n, lang: lang})
+				continue
+			}
+			out = append(out, chatLine{kind: lineAnswer, text: l, msg: i})
+		}
+		if streamingThis {
+			out = append(out, chatLine{kind: lineWriting, msg: i})
+		}
+	}
+	return out
+}
+
+func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
+	title := firstOf(strings.TrimSpace(m.thread.Title), "New chat")
+	if m.temporary {
+		title = "Temporary chat"
+	}
+	right := ""
+	if n := len(m.thread.Messages); n > 0 {
+		right = plural(n, "message")
+	}
+	m.panel(cv, x, y, w, h, title, right, m.focus == paneChat)
+	ix, iw, top, area := x+2, w-4, y+1, h-2
+	m.hits = append(m.hits, hit{x: x, y: y, w: w, h: h, kind: hitChat})
+	if len(m.thread.Messages) == 0 {
+		msg := "What can I help with?"
+		opening := m.busy == pageOpening || m.busy == pageNewChat
+		if opening {
+			msg = "Opening…"
+		}
+		cv.Text(ix+max(0, (iw-runewidth.StringWidth(msg))/2), top+area/2, msg, tk.Style{Bold: !opening, Faint: opening}, iw)
+		hint := "i or tab to write, n new chat, t temporary chat"
+		cv.Text(ix+max(0, (iw-runewidth.StringWidth(hint))/2), top+area/2+2, hint, tk.Style{Faint: true}, iw)
+		return
+	}
+	lines := m.layout(iw)
+	maxScroll := max(0, len(lines)-area)
+	if m.reveal && m.msgSel >= 0 {
+		first, last := -1, -1
+		for i, l := range lines {
+			if l.msg == m.msgSel {
+				if first < 0 {
+					first = i
+				}
+				last = i
+			}
+		}
+		if first >= 0 {
+			if first-1 < m.scroll || last-first+1 > area {
+				m.scroll = max(0, first-1)
+			} else if last >= m.scroll+area {
+				m.scroll = last - area + 1
+			}
+		}
+		m.reveal = false
+	}
+	if m.follow {
+		m.scroll = maxScroll
+	}
+	m.scroll = max(0, min(m.scroll, maxScroll))
+	m.follow = m.scroll == maxScroll
+	for row := 0; row < area && m.scroll+row < len(lines); row++ {
+		l := lines[m.scroll+row]
+		ly := top + row
+		m.drawLine(cv, ix, ly, iw, l)
+		if l.msg >= 0 {
+			m.hits = append(m.hits, hit{x: x + 1, y: ly, w: w - 2, h: 1, kind: hitMessage, index: l.msg})
+		}
+	}
+	if m.scroll > 0 {
+		cv.TextRight(x, y, w-2, " ↑ more ", tk.Style{Faint: true})
+	}
+	if m.scroll < maxScroll {
+		cv.TextRight(x, y+h-1, w-2, " ↓ more  G to the end ", tk.Style{FG: m.theme.Accent()})
+	}
+}
+
+func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) {
+	sel := l.msg == m.msgSel && l.msg >= 0
+	accent := m.theme.Accent()
+	switch l.kind {
+	case lineName:
+		st := tk.Style{Faint: true, Bold: true}
+		if sel {
+			st = tk.Style{FG: accent, Bold: true}
+		}
+		if l.text == "You" {
+			cv.TextRight(x, y, w, l.text, st)
+		} else {
+			cv.Text(x, y, l.text, st, w)
+		}
+	case lineBubbleTop, lineBubble, lineBubbleBottom:
+		bx := x + w - l.bw
+		frame := tk.Style{FG: m.theme.Bubble(), BG: ""}
+		inside := tk.Style{BG: m.theme.Bubble()}
+		if sel {
+			frame.FG = accent
+		}
+		switch l.kind {
+		case lineBubbleTop:
+			cv.Set(bx, y, '╭', frame)
+			for i := bx + 1; i < bx+l.bw-1; i++ {
+				cv.Set(i, y, '─', frame)
+			}
+			cv.Set(bx+l.bw-1, y, '╮', frame)
+		case lineBubbleBottom:
+			cv.Set(bx, y, '╰', frame)
+			for i := bx + 1; i < bx+l.bw-1; i++ {
+				cv.Set(i, y, '─', frame)
+			}
+			cv.Set(bx+l.bw-1, y, '╯', frame)
+		default:
+			cv.Set(bx, y, '│', frame)
+			cv.Fill(bx+1, y, l.bw-2, 1, inside)
+			cv.Set(bx+l.bw-1, y, '│', frame)
+			if rtlFirst(l.text) {
+				cv.TextRight(bx+2, y, l.bw-4, l.text, inside)
+			} else {
+				cv.Text(bx+2, y, l.text, inside, l.bw-4)
+			}
+		}
+	case lineAnswer, lineCode, lineWriting:
+		bar := tk.Style{FG: m.theme.Line()}
+		if sel {
+			bar = tk.Style{FG: accent, Bold: true}
+		}
+		cv.Set(x, y, '▎', bar)
+		ax, aw := x+2, w-2
+		switch l.kind {
+		case lineWriting:
+			cv.Text(ax, y, "●●●", tk.Style{FG: accent}, 3)
+		case lineCode:
+			label := fmt.Sprintf(" %d ", l.block)
+			n := cv.Text(ax, y, label, tk.Style{BG: accent, FG: tk.ReadableOn(accent), Bold: true}, aw)
+			info := firstOf(l.lang, "code")
+			if sel {
+				info += fmt.Sprintf("  ·  %dy copies it", l.block)
+			}
+			cv.Text(ax+n+1, y, info, tk.Style{Faint: true}, aw-n-1)
+		default:
+			plain := stripANSI(l.text)
+			if tk.HasRTL(plain) {
+				// the terminal does not lay out right-to-left text: draw
+				// the line shaped and in visual order, on the right when
+				// it starts right-to-left
+				text := strings.TrimSpace(plain)
+				if rtlFirst(text) {
+					cv.TextRight(ax, y, aw, text, tk.Style{})
+				} else {
+					cv.Text(ax, y, plain, tk.Style{}, aw)
+				}
+				return
+			}
+			put(cv, ax, y, aw, l.text, tk.Style{})
+		}
+	}
+}
+
+// --- the composer ----------------------------------------------------------------
+
+func (m *window) drawComposer(cv *tk.Canvas, x, y, w, h int) {
+	title := "Message"
+	if m.temporary {
+		title = "Temporary message"
+	}
+	right := "enter send · alt+enter new line"
+	if m.streaming() {
+		right = "s or ctrl+c stops the answer"
+	}
+	m.panel(cv, x, y, w, h, title, right, m.focus == paneComposer)
+	m.hits = append(m.hits, hit{x: x, y: y, w: w, h: h, kind: hitComposer})
+	iw := max(1, w-4)
+	if m.streaming() && m.ta.Value() == "" {
+		cv.Text(x+2, y+1, "Answering…", tk.Style{Faint: true}, iw)
+		return
+	}
+	m.ta.SetWidth(iw)
+	m.ta.SetHeight(h - 2)
+	for i, l := range strings.Split(m.ta.View(), "\n") {
+		if i >= h-2 {
+			break
+		}
+		put(cv, x+2, y+1+i, iw, l, tk.Style{})
+	}
+}
+
+// --- the status line -------------------------------------------------------------
+
+func (m *window) hints() string {
+	switch {
+	case m.filtering:
+		return "type a title · ↑↓ choose · enter open · esc clear"
+	case m.focus == paneComposer:
+		return "enter send · esc back · tab chats"
+	case m.focus == paneChat:
+		return "jk message · y copy · Ny code · r read · i write · ? keys"
+	}
+	return "jk move · enter open · n new · / search · : command · ? keys"
+}
+
+func (m *window) drawStatus(cv *tk.Canvas) {
+	y := m.h - 1
+	var info []string
+	info = append(info, firstOf(m.model, m.thread.Model, "auto"))
+	if m.temporary {
+		info = append(info, "Temporary")
+	}
+	switch {
+	case m.email != "":
+		info = append(info, m.email)
+	case !m.signChecked:
+		info = append(info, "signing in…")
+	case !m.signedIn:
+		info = append(info, "not signed in")
+	}
+	right := strings.Join(info, " · ")
+	rw := runewidth.StringWidth(right)
+	cv.TextRight(0, y, m.w-1, right, tk.Style{Faint: true})
+	left, st := m.status, tk.Style{}
+	if m.bad {
+		st = tk.Style{FG: tk.AppleRed, Bold: true}
+	}
+	if left == "" {
+		left, st = m.hints(), tk.Style{Faint: true}
+	} else if !m.bad {
+		st = tk.Style{FG: m.theme.Accent()}
+	}
+	cv.Text(1, y, left, st, max(0, m.w-rw-4))
+}
+
+// --- help ------------------------------------------------------------------------
+
+func helpLines() [][2]string {
+	out := [][2]string{
+		{"#", "Moving"},
+		{"j k  ↓ ↑", "next or previous conversation, or message"},
+		{"gg  G", "first or last; G also follows a streaming answer again"},
+		{"ctrl-d ctrl-u", "half a page down or up (also pgdn pgup)"},
+		{"ctrl-e ctrl-y", "scroll the chat one line"},
+		{"h l  tab", "the conversations or the chat; tab goes on to the composer"},
+		{"enter", "open the conversation; in the chat, write"},
+		{"#", "Chats"},
+		{"n", "new chat"},
+		{"t", "new temporary chat (not saved in your history)"},
+		{"/", "filter the conversations by title; enter opens, esc clears"},
+		{"#", "Writing"},
+		{"i  tab", "write in the composer"},
+		{"enter", "send"},
+		{"alt-enter  ctrl-j", "new line"},
+		{"esc", "back to the chat"},
+		{"ctrl-c", "stop the answer; else clear what you wrote; else leave"},
+		{"s", "stop the answer being written"},
+		{"#", "The selected answer"},
+		{"y", "copy it (markdown)"},
+		{"Y", "copy its last code block"},
+		{"1y .. 9y", "copy its code block N (the number shown above each block)"},
+		{"r", "read it aloud; r again stops"},
+		{"#", "Window"},
+		{":", "command line: tab completes, ↑↓ history"},
+		{"?", "this help"},
+		{"q  ctrl-c", "quit"},
+		{"mouse", "click a conversation to open it, a message to select it, the composer to write; the wheel scrolls"},
+		{"#", "Commands"},
+	}
+	for _, c := range commands {
+		out = append(out, [2]string{strings.TrimSpace(":" + c.name + " " + c.args), c.help})
+	}
+	out = append(out,
+		[2]string{"#", "Settings (~/.config/gpttui/config)"},
+		[2]string{"read_aloud", "chatgpt plays ChatGPT's voice (mpv, ffplay, pw-play or paplay); susu hands it to susu"},
+		[2]string{"voice", "ChatGPT's voice for reading aloud: " + strings.Join(voices, ", ")},
+	)
+	return out
+}
+
+func (m *window) drawHelp(cv *tk.Canvas) {
+	lines := helpLines()
+	w, h := min(96, m.w-2), min(len(lines)+4, m.h-2)
+	x, y := (m.w-w)/2, max(1, (m.h-h)/2)
+	bg := m.theme.Pop()
+	cv.Box(x, y, w, h, tk.Style{FG: m.theme.Line(), BG: bg}, tk.Style{BG: bg})
+	ix, iy, iw, ih := x+2, y+1, w-4, h-2
+	cv.Text(ix, iy, "gpttui keys and commands", tk.Style{Bold: true, BG: bg}, iw)
+	cv.TextRight(ix, iy, iw, "j k scroll  esc close", tk.Style{Faint: true, BG: bg})
+	room := ih - 2
+	m.helpTop = max(0, min(m.helpTop, len(lines)-room))
+	kw := min(22, iw/3)
+	for i, l := range lines[m.helpTop:min(len(lines), m.helpTop+room)] {
+		ly := iy + 2 + i
+		if l[0] == "#" {
+			cv.Text(ix, ly, l[1], tk.Style{Bold: true, FG: m.theme.Accent(), BG: bg}, iw)
+			continue
+		}
+		cv.Text(ix, ly, l[0], tk.Style{Bold: true, BG: bg}, kw)
+		cv.Text(ix+kw+1, ly, l[1], tk.Style{BG: bg}, iw-kw-1)
+	}
+}

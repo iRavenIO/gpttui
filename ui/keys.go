@@ -1,0 +1,295 @@
+package ui
+
+import (
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func (m *window) key(k tea.KeyMsg) tea.Cmd {
+	if k.Type == tea.KeyRunes && len(k.Runes) > 1 && m.popup == popNone && !m.filtering && m.focus != paneComposer {
+		// Keys typed fast arrive as one message ("1y"): take them one by
+		// one, as each may change where the next one goes.
+		var cmds []tea.Cmd
+		for _, r := range k.Runes {
+			cmds = append(cmds, m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}, Alt: k.Alt}))
+		}
+		return tea.Batch(cmds...)
+	}
+	switch m.popup {
+	case popHelp:
+		return m.helpKey(k)
+	case popCmdline:
+		return m.cmdlineKey(k)
+	}
+	if m.filtering {
+		return m.filterKey(k)
+	}
+	if m.focus == paneComposer {
+		return m.composerKey(k)
+	}
+	return m.normalKey(k)
+}
+
+func (m *window) helpKey(k tea.KeyMsg) tea.Cmd {
+	switch k.String() {
+	case "esc", "q", "?", "enter":
+		m.popup = popNone
+	case "j", "down":
+		m.helpTop++
+	case "k", "up":
+		m.helpTop = max(0, m.helpTop-1)
+	case "ctrl+d", "pgdown", " ":
+		m.helpTop += max(1, m.h/2)
+	case "ctrl+u", "pgup":
+		m.helpTop = max(0, m.helpTop-max(1, m.h/2))
+	case "g", "home":
+		m.helpTop = 0
+	case "G", "end":
+		m.helpTop = 1 << 20
+	case "ctrl+c":
+		return m.quit()
+	}
+	return nil
+}
+
+func (m *window) filterKey(k tea.KeyMsg) tea.Cmd {
+	switch k.String() {
+	case "esc", "ctrl+c":
+		m.filtering, m.filter, m.listSel, m.listTop = false, "", 0, 0
+	case "enter":
+		m.filtering = false
+		if v := m.visible(); len(v) > 0 {
+			return m.open(m.convs[v[min(m.listSel, len(v)-1)]].ID)
+		}
+	case "down", "ctrl+n":
+		m.moveList(1)
+	case "up", "ctrl+p":
+		m.moveList(-1)
+	case "backspace":
+		if r := []rune(m.filter); len(r) > 0 {
+			m.filter = string(r[:len(r)-1])
+		} else {
+			m.filtering = false
+		}
+		m.listSel, m.listTop = 0, 0
+	case "ctrl+u":
+		m.filter, m.listSel, m.listTop = "", 0, 0
+	default:
+		if k.Type == tea.KeyRunes || k.Type == tea.KeySpace {
+			if k.Type == tea.KeySpace {
+				m.filter += " "
+			} else {
+				m.filter += string(k.Runes)
+			}
+			m.listSel, m.listTop = 0, 0
+		}
+	}
+	return nil
+}
+
+func (m *window) composerKey(k tea.KeyMsg) tea.Cmd {
+	switch k.String() {
+	case "esc":
+		m.leaveComposer(paneChat)
+		return nil
+	case "tab":
+		m.leaveComposer(paneList)
+		return nil
+	case "shift+tab":
+		m.leaveComposer(paneChat)
+		return nil
+	case "ctrl+c":
+		switch {
+		case m.streaming():
+			return m.stop()
+		case m.ta.Value() != "":
+			m.ta.Reset()
+		default:
+			m.leaveComposer(paneChat)
+		}
+		return nil
+	}
+	if m.streaming() {
+		if k.String() == "s" {
+			return m.stop()
+		}
+		return nil // the composer waits for the answer
+	}
+	if k.String() == "enter" {
+		return m.send()
+	}
+	var cmd tea.Cmd
+	m.ta, cmd = m.ta.Update(k)
+	return cmd
+}
+
+func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
+	key := k.String()
+	if key != "g" {
+		defer func() { m.pendG = false }()
+	}
+	// a count before y: 2y copies code block 2
+	if len(key) == 1 && key[0] >= '0' && key[0] <= '9' && (key != "0" || m.count > 0) {
+		m.count = min(m.count*10+int(key[0]-'0'), 999)
+		return nil
+	}
+	count := m.count
+	m.count = 0
+	switch key {
+	case "q", "ctrl+c":
+		return m.quit()
+	case "?":
+		m.popup, m.helpTop = popHelp, 0
+	case ":":
+		m.openCmdline("")
+	case "/":
+		m.focus, m.filtering = paneList, true
+		m.listSel, m.listTop = 0, 0
+	case "esc":
+		if m.filter != "" {
+			m.filter, m.listSel, m.listTop = "", 0, 0
+		}
+	case "i":
+		m.focusComposer()
+	case "tab":
+		if m.focus == paneList {
+			m.focus = paneChat
+		} else {
+			m.focusComposer()
+		}
+	case "shift+tab":
+		if m.focus == paneChat {
+			m.focus = paneList
+		} else {
+			m.focusComposer()
+		}
+	case "h", "left":
+		m.focus = paneList
+	case "l", "right":
+		m.focus = paneChat
+	case "j", "down":
+		m.move(max(1, count))
+	case "k", "up":
+		m.move(-max(1, count))
+	case "g":
+		if m.pendG {
+			m.pendG = false
+			m.home()
+		} else {
+			m.pendG = true
+		}
+	case "home":
+		m.home()
+	case "G", "end":
+		return m.end()
+	case "ctrl+d", "pgdown":
+		return m.page(1)
+	case "ctrl+u", "pgup":
+		return m.page(-1)
+	case "ctrl+e":
+		m.scrollChat(1)
+	case "ctrl+y":
+		m.scrollChat(-1)
+	case "enter":
+		if m.focus == paneList {
+			if v := m.visible(); m.listSel < len(v) {
+				return m.open(m.convs[v[m.listSel]].ID)
+			}
+			return nil
+		}
+		m.focusComposer()
+	case "n":
+		return m.newChat(false)
+	case "t":
+		return m.newChat(true)
+	case "y":
+		if count > 0 {
+			return m.copyCode(count)
+		}
+		return m.copyAnswer()
+	case "Y":
+		return m.copyCode(0)
+	case "r":
+		return m.readAloud()
+	case "s":
+		return m.stop()
+	}
+	return nil
+}
+
+func (m *window) quit() tea.Cmd {
+	m.stopSpeaking()
+	return tea.Quit
+}
+
+// move goes d rows in the list or d messages in the chat.
+func (m *window) move(d int) tea.Cmd {
+	if m.focus == paneList {
+		return m.moveList(d)
+	}
+	n := len(m.thread.Messages)
+	if n == 0 {
+		return nil
+	}
+	if m.msgSel < 0 {
+		m.msgSel = n - 1
+	} else {
+		m.msgSel = max(0, min(n-1, m.msgSel+d))
+	}
+	m.follow = false
+	m.reveal = true
+	return nil
+}
+
+func (m *window) moveList(d int) tea.Cmd {
+	v := m.visible()
+	if len(v) == 0 {
+		return m.moreIfNeeded()
+	}
+	m.listSel = max(0, min(len(v)-1, m.listSel+d))
+	return m.moreIfNeeded()
+}
+
+// moreIfNeeded loads the next page when the selection reaches the end.
+func (m *window) moreIfNeeded() tea.Cmd {
+	v := m.visible()
+	if m.loading || !m.more || m.listSel < len(v)-1-3 {
+		return nil
+	}
+	return m.loadConvs(len(m.convs))
+}
+
+func (m *window) home() {
+	if m.focus == paneList {
+		m.listSel, m.listTop = 0, 0
+		return
+	}
+	if len(m.thread.Messages) > 0 {
+		m.msgSel, m.scroll, m.follow = 0, 0, false
+	}
+}
+
+func (m *window) end() tea.Cmd {
+	if m.focus == paneList {
+		if v := m.visible(); len(v) > 0 {
+			m.listSel = len(v) - 1
+		}
+		return m.moreIfNeeded()
+	}
+	m.msgSel = len(m.thread.Messages) - 1
+	m.follow = true
+	return nil
+}
+
+func (m *window) page(d int) tea.Cmd {
+	if m.focus == paneList {
+		return m.moveList(d * max(1, m.listRows()/2))
+	}
+	m.scrollChat(d * max(1, m.chatRows()/2))
+	return nil
+}
+
+func (m *window) scrollChat(d int) {
+	m.scroll = max(0, m.scroll+d)
+	m.follow = false
+	m.reveal = false
+}

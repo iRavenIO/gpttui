@@ -1,0 +1,791 @@
+// Package engine drives a hidden Chrome for Testing signed in to chatgpt.com.
+// Everything that touches the page lives here.
+package engine
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"gitlab.com/koushamad/gpttui/stream"
+)
+
+type Conversation struct {
+	ID, Title        string
+	Updated          time.Time
+	Pinned, Archived bool
+}
+
+type Message struct {
+	ID, Role, Text string // Role: "user" | "assistant"
+	Created        time.Time
+}
+
+type Thread struct {
+	ID, Title string
+	Model     string // the conversation's default_model_slug
+	Messages  []Message
+}
+
+type Model struct{ Slug, Title, Description string }
+
+// Event is what Send streams back.
+type Event struct {
+	Kind           string // "start" | "delta" | "done" | "error"
+	ConversationID string
+	MessageID      string
+	Text           string // full answer text so far (not just the new piece)
+	Err            error
+}
+
+var (
+	ErrNotSignedIn = errors.New("Not signed in to ChatGPT. Run: gpttui login")
+	ErrCloudflare  = errors.New("ChatGPT is showing a Cloudflare check. Run: gpttui login to open a window and pass it")
+	ErrBusy        = errors.New("ChatGPT is still answering: wait for it, or stop it")
+)
+
+const (
+	// silenceLimit is how long an answer may go without any data.
+	silenceLimit = 90 * time.Second
+	// stopGrace is how long a stopped answer may take to end by itself.
+	stopGrace = 3 * time.Second
+)
+
+type Engine struct {
+	c   *cdp
+	tab string // the target id when the engine has a page of its own
+
+	// page is held by navigate, submit and the whole life of a Send, so a
+	// navigation can never cut an answer off.
+	page sync.Mutex
+
+	mu    sync.Mutex
+	cur   *sendState
+	model string
+	loads *loadWatch
+}
+
+// Start starts the hidden browser if needed and attaches to its main
+// chatgpt.com page (the window's), waiting until it is ready.
+func Start() (*Engine, error) {
+	if err := os.MkdirAll(dataDir(), 0o755); err != nil {
+		return nil, err
+	}
+	if err := ensureBrowser(); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	var c *cdp
+	var err error
+	for time.Now().Before(deadline) {
+		if c, err = connect(); err == nil {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if c == nil {
+		return nil, fmt.Errorf("engine not ready: %w", err)
+	}
+	e, err := attach(c)
+	if err != nil {
+		return nil, err
+	}
+	var href string
+	if raw, err := c.eval("location.href", 5*time.Second); err == nil {
+		json.Unmarshal(raw, &href)
+	}
+	if !strings.HasPrefix(href, "https://chatgpt.com") {
+		err = e.navigate("https://chatgpt.com/")
+	} else {
+		err = e.waitReady()
+	}
+	if err != nil {
+		c.close()
+		return nil, err
+	}
+	return e, nil
+}
+
+// StartTab starts the hidden browser if needed and opens a chatgpt.com page
+// of its own, for one command: the window's page is never touched. Close
+// closes the page again. A cancelled ctx gives up and closes it.
+func StartTab(ctx context.Context) (*Engine, error) {
+	if err := os.MkdirAll(dataDir(), 0o755); err != nil {
+		return nil, err
+	}
+	if err := ensureBrowser(); err != nil {
+		return nil, err
+	}
+	id, wsURL, err := openTab()
+	if err != nil {
+		return nil, err
+	}
+	type started struct {
+		e   *Engine
+		err error
+	}
+	done := make(chan started, 1)
+	go func() {
+		c, err := dial(wsURL)
+		if err != nil {
+			done <- started{nil, err}
+			return
+		}
+		e, err := attach(c)
+		if err == nil {
+			e.tab = id
+			if err = e.navigate("https://chatgpt.com/"); err != nil {
+				c.close()
+			}
+		}
+		done <- started{e, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			closeTab(id)
+			return nil, r.err
+		}
+		return r.e, nil
+	case <-ctx.Done():
+		closeTab(id) // the attach above then fails at once
+		return nil, ctx.Err()
+	}
+}
+
+// attach readies a page: events, the __gptEmit binding and the stream hook
+// on every new document and on the current one.
+func attach(c *cdp) (*Engine, error) {
+	e := &Engine{c: c}
+	c.setOnEvent(e.onEvent)
+	steps := []struct {
+		method string
+		params map[string]any
+	}{
+		{"Runtime.enable", map[string]any{}},
+		{"Page.enable", map[string]any{}},
+		{"Page.setLifecycleEventsEnabled", map[string]any{"enabled": true}},
+		{"Runtime.addBinding", map[string]any{"name": "__gptEmit"}},
+		{"Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": hookJS}},
+	}
+	for _, s := range steps {
+		if _, err := c.call(s.method, s.params, 10*time.Second); err != nil {
+			c.close()
+			return nil, err
+		}
+	}
+	if _, err := c.eval(hookJS, 10*time.Second); err != nil {
+		c.close()
+		return nil, err
+	}
+	return e, nil
+}
+
+// Close closes the connection (and the engine's own page, if it has one)
+// and leaves Chrome running.
+func (e *Engine) Close() {
+	if e.tab != "" {
+		closeTab(e.tab)
+	}
+	e.c.close()
+}
+
+// DataDir is where gpttui keeps its browser, profile and history.
+func DataDir() string { return dataDir() }
+
+// Running says whether the hidden browser is up, without starting it.
+func Running() bool { return browserUp() }
+
+// Shutdown stops the hidden browser.
+func Shutdown() {
+	if browserUp() {
+		closeBrowser()
+	}
+}
+
+// loadWatch collects the loaders whose document reached "load".
+type loadWatch struct {
+	mu     sync.Mutex
+	loaded map[string]bool
+	poke   chan struct{}
+}
+
+func (w *loadWatch) seen(loader string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.loaded[loader]
+}
+
+// navigate opens u in the page, unless an answer or another navigation
+// holds it.
+func (e *Engine) navigate(u string) error {
+	if !e.page.TryLock() {
+		return ErrBusy
+	}
+	defer e.page.Unlock()
+	w := &loadWatch{loaded: map[string]bool{}, poke: make(chan struct{}, 1)}
+	e.mu.Lock()
+	e.loads = w
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.loads = nil
+		e.mu.Unlock()
+	}()
+	raw, err := e.c.call("Page.navigate", map[string]any{"url": u}, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	var r struct {
+		LoaderID  string `json:"loaderId"`
+		ErrorText string `json:"errorText"`
+	}
+	json.Unmarshal(raw, &r)
+	if r.ErrorText != "" {
+		return fmt.Errorf("could not open ChatGPT: %s", r.ErrorText)
+	}
+	// No loader means the same document (only the fragment changed).
+	if r.LoaderID != "" {
+		timeout := time.NewTimer(60 * time.Second)
+		defer timeout.Stop()
+		for !w.seen(r.LoaderID) {
+			select {
+			case <-w.poke:
+			case <-e.c.dead:
+				return errEngineStopped
+			case <-timeout.C:
+				return errors.New("ChatGPT did not finish loading")
+			}
+		}
+	}
+	return e.waitReady()
+}
+
+// waitReady waits for a loaded chatgpt.com page with a composer (or a login
+// button when signed out). A Cloudflare check for more than 20 s is an error.
+func (e *Engine) waitReady() error {
+	start := time.Now()
+	var cfSince time.Time
+	for time.Since(start) < 60*time.Second {
+		raw, err := e.c.eval(readyJS, 5*time.Second)
+		if err == errEngineStopped {
+			return err
+		}
+		if err == nil {
+			var s string
+			var st struct {
+				Rs, Host            string
+				Cf, Composer, Login bool
+			}
+			json.Unmarshal(raw, &s)
+			if json.Unmarshal([]byte(s), &st) == nil {
+				if st.Cf {
+					if cfSince.IsZero() {
+						cfSince = time.Now()
+					}
+					if time.Since(cfSince) > 20*time.Second {
+						return ErrCloudflare
+					}
+				} else {
+					cfSince = time.Time{}
+					if st.Rs == "complete" && st.Host == "chatgpt.com" && (st.Composer || st.Login) {
+						return nil
+					}
+				}
+			}
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+	return errors.New("ChatGPT did not finish loading")
+}
+
+// call runs window.__gpt.<fn>(args...) in the page and returns its text result.
+func (e *Engine) call(fn string, timeout time.Duration, args ...any) (string, error) {
+	if args == nil {
+		args = []any{}
+	}
+	a, _ := json.Marshal(args)
+	raw, err := e.c.eval(bridgeJS+";window.__gpt."+fn+"(..."+string(a)+")", timeout)
+	if err != nil {
+		if err.Error() == "not signed in" {
+			return "", ErrNotSignedIn
+		}
+		return "", err
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return string(raw), nil
+	}
+	return s, nil
+}
+
+func (e *Engine) SignedIn() (bool, string, error) {
+	s, err := e.call("session", 30*time.Second)
+	if err != nil {
+		return false, "", err
+	}
+	var r struct {
+		SignedIn bool
+		Email    string
+	}
+	if err := json.Unmarshal([]byte(s), &r); err != nil {
+		return false, "", err
+	}
+	return r.SignedIn, r.Email, nil
+}
+
+// Conversations returns one page, newest first. The backend's total is not
+// reliable: a full page means there may be more.
+func (e *Engine) Conversations(offset, limit int) ([]Conversation, error) {
+	body, err := e.call("conversations", 30*time.Second, offset, limit)
+	if err != nil {
+		return nil, err
+	}
+	return parseConversations(body)
+}
+
+// Thread fetches a conversation; the page stays where it is.
+func (e *Engine) Thread(id string) (Thread, error) {
+	body, err := e.call("conversation", 30*time.Second, id)
+	if err != nil {
+		return Thread{}, err
+	}
+	return parseThread(id, body)
+}
+
+// Open navigates the page to a conversation, so Send continues it, and
+// fetches it.
+func (e *Engine) Open(id string) (Thread, error) {
+	if err := e.navigate("https://chatgpt.com/c/" + url.PathEscape(id)); err != nil {
+		return Thread{}, err
+	}
+	return e.Thread(id)
+}
+
+// SetModel chooses the model for the chats New opens from now on.
+func (e *Engine) SetModel(slug string) {
+	e.mu.Lock()
+	e.model = slug
+	e.mu.Unlock()
+}
+
+// New navigates to a new (or temporary) chat, with the chosen model.
+func (e *Engine) New(temporary bool) error {
+	e.mu.Lock()
+	model := e.model
+	e.mu.Unlock()
+	return e.navigate(newChatURL(temporary, model))
+}
+
+func newChatURL(temporary bool, model string) string {
+	q := url.Values{}
+	if model != "" {
+		q.Set("model", model)
+	}
+	if temporary {
+		q.Set("temporary-chat", "true")
+	}
+	if len(q) == 0 {
+		return "https://chatgpt.com/"
+	}
+	return "https://chatgpt.com/?" + q.Encode()
+}
+
+func (e *Engine) Models() ([]Model, error) {
+	body, err := e.call("models", 30*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return parseModels(body)
+}
+
+// Speak returns the aac audio ChatGPT reads a message aloud with.
+func (e *Engine) Speak(conversationID, messageID, voice string) ([]byte, error) {
+	b64, err := e.call("synthesize", 120*time.Second, conversationID, messageID, voice)
+	if err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(b64)
+}
+
+// Stop ends the answer being written: it clicks the page's stop button and
+// tells the pump, which ends with the text so far even if the page never
+// reports the end.
+func (e *Engine) Stop() error {
+	e.mu.Lock()
+	st := e.cur
+	e.mu.Unlock()
+	if st == nil {
+		return errors.New("nothing is being generated")
+	}
+	st.stop()
+	e.c.eval(clickStopJS, 5*time.Second)
+	return nil
+}
+
+// ---------- sending ----------
+
+type hookMsg struct {
+	K string `json:"k"`
+	I int    `json:"i"`
+	U string `json:"u"`
+	M string `json:"m"` // method
+	S int    `json:"s"`
+	D string `json:"d"`
+	E string `json:"e"` // the error's name when a stream broke
+}
+
+type sendState struct {
+	in      chan hookMsg
+	stopped chan struct{}
+	once    sync.Once
+}
+
+func newSendState() *sendState {
+	return &sendState{in: make(chan hookMsg, 8192), stopped: make(chan struct{})}
+}
+
+func (st *sendState) stop() { st.once.Do(func() { close(st.stopped) }) }
+
+// onEvent runs on the CDP read loop: it only queues what the page emits.
+func (e *Engine) onEvent(method string, params json.RawMessage) {
+	switch method {
+	case "Page.lifecycleEvent":
+		var p struct{ LoaderID, Name string }
+		if json.Unmarshal(params, &p) != nil || p.Name != "load" {
+			return
+		}
+		e.mu.Lock()
+		w := e.loads
+		e.mu.Unlock()
+		if w == nil {
+			return
+		}
+		w.mu.Lock()
+		w.loaded[p.LoaderID] = true
+		w.mu.Unlock()
+		select {
+		case w.poke <- struct{}{}:
+		default:
+		}
+	case "Runtime.bindingCalled":
+		var p struct{ Name, Payload string }
+		if json.Unmarshal(params, &p) != nil || p.Name != "__gptEmit" {
+			return
+		}
+		var m hookMsg
+		if json.Unmarshal([]byte(p.Payload), &m) != nil {
+			return
+		}
+		e.mu.Lock()
+		st := e.cur
+		e.mu.Unlock()
+		if st == nil {
+			return
+		}
+		select {
+		case st.in <- m:
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+// Send types the text into the composer, clicks Send and streams the answer.
+// The page stays held until the answer ends.
+func (e *Engine) Send(text string) (<-chan Event, error) {
+	if strings.TrimSpace(text) == "" {
+		return nil, errors.New("nothing to send")
+	}
+	if !e.page.TryLock() {
+		return nil, ErrBusy
+	}
+	st := newSendState()
+	e.mu.Lock()
+	e.cur = st
+	e.mu.Unlock()
+	release := func() {
+		e.mu.Lock()
+		e.cur = nil
+		e.mu.Unlock()
+		e.page.Unlock()
+	}
+	if err := e.submit(text); err != nil {
+		release()
+		return nil, err
+	}
+	out := make(chan Event, 256)
+	go func() {
+		p := pump{
+			in: st.in, stopped: st.stopped, dead: e.c.dead,
+			silence: silenceLimit, grace: stopGrace,
+			onSilence: func() { e.c.eval(clickStopJS, 5*time.Second) },
+		}
+		p.run(out)
+		// Free the page before the channel closes, so the next Send works
+		// as soon as the caller sees the end.
+		release()
+		close(out)
+	}()
+	return out, nil
+}
+
+func (e *Engine) submit(text string) error {
+	raw, err := e.c.eval(focusJS, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	if string(raw) != "true" {
+		return errors.New("could not find the ChatGPT message box")
+	}
+	if _, err := e.c.call("Input.insertText", map[string]any{"text": text}, 10*time.Second); err != nil {
+		return err
+	}
+	// The Send button enables a moment after the text lands.
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		raw, err := e.c.eval(clickSendJS, 5*time.Second)
+		if err != nil {
+			return err
+		}
+		if string(raw) == "true" {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return errors.New("the ChatGPT Send button did not become available")
+}
+
+// pump turns what the hook reports into Events. It reads only channels, so
+// tests drive it without a browser.
+type pump struct {
+	in        <-chan hookMsg
+	stopped   <-chan struct{} // closed by Stop
+	dead      <-chan struct{} // closed when the browser connection is gone
+	silence   time.Duration   // the longest wait for any data
+	grace     time.Duration   // how long a stopped answer may take to end
+	onSilence func()          // stops the page when it went silent
+}
+
+// run sends events to out until the answer ends; it never closes out.
+func (p pump) run(out chan<- Event) {
+	emit := func(ev Event, must bool) {
+		if !must {
+			select {
+			case out <- ev:
+			default: // the text is cumulative, a dropped delta costs nothing
+			}
+			return
+		}
+		select {
+		case out <- ev:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	var (
+		dec     *stream.Decoder
+		cur     int // number of the answer stream being followed
+		status  int
+		convID  string
+		msgID   string
+		text    string
+		started bool
+		stopped = p.stopped
+		grace   <-chan time.Time
+	)
+	done := func() { emit(Event{Kind: "done", ConversationID: convID, MessageID: msgID, Text: text}, true) }
+	fail := func(msg string) { emit(Event{Kind: "error", Err: errors.New(msg)}, true) }
+
+	silence := time.NewTimer(p.silence)
+	defer silence.Stop()
+	for {
+		select {
+		case <-p.dead:
+			fail(errEngineStopped.Error())
+			return
+		case <-stopped:
+			stopped = nil // a closed channel would fire on every loop
+			t := time.NewTimer(p.grace)
+			defer t.Stop()
+			grace = t.C
+			continue
+		case <-grace:
+			done() // a stop is a normal end, with the text so far
+			return
+		case <-silence.C:
+			if p.onSilence != nil {
+				p.onSilence()
+			}
+			fail(fmt.Sprintf("ChatGPT sent nothing for %d seconds", int(p.silence.Seconds())))
+			return
+		case m := <-p.in:
+			if !silence.Stop() {
+				select {
+				case <-silence.C:
+				default:
+				}
+			}
+			silence.Reset(p.silence)
+			switch m.K {
+			case "start":
+				if cur == 0 && isAnswer(m.M, m.U) {
+					cur, status, dec = m.I, m.S, stream.New()
+				}
+			case "chunk":
+				if m.I != cur || cur == 0 || status != 200 {
+					continue
+				}
+				for _, u := range dec.Feed([]byte(m.D)) {
+					if u.ConversationID != "" {
+						convID = u.ConversationID
+					}
+					if u.MessageID != "" {
+						msgID = u.MessageID
+					}
+					if u.Text != "" && u.Text != text {
+						text = u.Text
+						kind := "delta"
+						if !started {
+							started, kind = true, "start"
+						}
+						emit(Event{Kind: kind, ConversationID: convID, MessageID: msgID, Text: text}, false)
+					}
+					if u.Done {
+						done()
+						return
+					}
+				}
+			case "end":
+				if m.I != cur || cur == 0 {
+					continue
+				}
+				switch {
+				case status != 200:
+					fail(refusal(status))
+				case text != "" || grace != nil:
+					done()
+				case m.E != "":
+					fail("ChatGPT broke the answer off before any text (" + m.E + ")")
+				default:
+					fail("ChatGPT ended the answer without any text")
+				}
+				return
+			}
+		}
+	}
+}
+
+// refusal turns a failed answer request into a sentence for the user.
+func refusal(status int) string {
+	switch status {
+	case 401, 403:
+		return fmt.Sprintf("ChatGPT refused the message (HTTP %d). Run: gpttui login", status)
+	case 429:
+		return "ChatGPT says you sent too many messages (HTTP 429). Wait a while and try again"
+	}
+	return fmt.Sprintf("ChatGPT refused the message (HTTP %d)", status)
+}
+
+// ---------- sign-in ----------
+
+// ErrWindowOpen is why Login refuses while a window uses the engine: Login
+// restarts the browser, which would pull the page from under the window.
+var ErrWindowOpen = errors.New("a gpttui window is using ChatGPT: close the gpttui window first, then run gpttui login")
+
+func windowLock() string { return filepath.Join(dataDir(), "window.pid") }
+
+// LockWindow records that this process's window uses the engine; release
+// removes the mark. A second window is refused, as Login is.
+func LockWindow() (release func(), err error) {
+	if windowOpen() {
+		return nil, errors.New("a gpttui window is open already")
+	}
+	if err := os.MkdirAll(dataDir(), 0o755); err != nil {
+		return nil, err
+	}
+	pid := strconv.Itoa(os.Getpid())
+	if err := os.WriteFile(windowLock(), []byte(pid), 0o600); err != nil {
+		return nil, err
+	}
+	return func() {
+		if b, err := os.ReadFile(windowLock()); err == nil && strings.TrimSpace(string(b)) == pid {
+			os.Remove(windowLock())
+		}
+	}, nil
+}
+
+// windowOpen says whether another live process holds the window mark; a
+// stale mark (the process is gone) does not count.
+// WindowOpen says whether a gpttui window is using the engine now.
+func WindowOpen() bool { return windowOpen() }
+
+func windowOpen() bool {
+	b, err := os.ReadFile(windowLock())
+	if err != nil {
+		return false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 || pid == os.Getpid() {
+		return false
+	}
+	err = syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// Login opens a visible ChatGPT window, calls opened once it is up, and
+// waits until the user is signed in, then closes it. It returns false when
+// the window was closed first, or after 15 minutes.
+func Login(opened func()) (bool, error) {
+	if windowOpen() {
+		return false, ErrWindowOpen
+	}
+	if browserUp() {
+		closeBrowser()
+	}
+	cmd, err := startBrowser(false)
+	if err != nil {
+		return false, err
+	}
+	if opened != nil {
+		opened()
+	}
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+	misses := 0
+	for deadline := time.Now().Add(15 * time.Minute); time.Now().Before(deadline); {
+		select {
+		case <-exited:
+			return false, nil
+		case <-time.After(2 * time.Second):
+		}
+		c, err := connect()
+		if err != nil {
+			// On macOS closing the last window leaves Chrome running with no
+			// page; a few misses in a row mean the user closed it.
+			misses++
+			if misses >= 3 && browserUp() {
+				closeBrowser()
+				return false, nil
+			}
+			continue
+		}
+		misses = 0
+		e := &Engine{c: c}
+		ok, _, err := e.SignedIn()
+		c.close()
+		if err == nil && ok {
+			closeBrowser()
+			return true, nil
+		}
+	}
+	closeBrowser()
+	return false, nil
+}
