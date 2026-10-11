@@ -47,7 +47,7 @@ window.__gpt={
   models:async()=>(await api('/backend-api/models')).text(),
   request:async(method,path,body)=>(await api(path,method,body)).text(),
   synthesize:async(cid,mid,voice)=>{
-    const r=await api('/backend-api/synthesize?message_id='+encodeURIComponent(mid)+'&conversation_id='+encodeURIComponent(cid)+'&voice='+encodeURIComponent(voice)+'&format=aac');
+    const r=await api('/backend-api/synthesize?message_id='+encodeURIComponent(mid)+'&conversation_id='+encodeURIComponent(cid)+(voice?'&voice='+encodeURIComponent(voice):'')+'&format=aac');
     const b=new Uint8Array(await r.arrayBuffer());let s='';
     for(let i=0;i<b.length;i+=32768)s+=String.fromCharCode.apply(null,b.subarray(i,i+32768));
     return btoa(s);
