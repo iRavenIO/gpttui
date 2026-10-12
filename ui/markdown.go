@@ -188,11 +188,19 @@ type renderer struct {
 	mode  tk.ColorMode
 	dark  bool
 	tr    map[int]*glamour.TermRenderer
-	cache map[uint64][]string
+	cache map[uint64]rendered
+}
+
+// rendered is markdown as terminal lines, with the cells each line's links
+// cover and the links of the whole text.
+type rendered struct {
+	lines []string
+	spans [][]linkSpan
+	links []link
 }
 
 func newRenderer(mode tk.ColorMode, dark bool) *renderer {
-	return &renderer{mode: mode, dark: dark, tr: map[int]*glamour.TermRenderer{}, cache: map[uint64][]string{}}
+	return &renderer{mode: mode, dark: dark, tr: map[int]*glamour.TermRenderer{}, cache: map[uint64]rendered{}}
 }
 
 // codeMargin is the indent glamour gives code; the box takes it off.
@@ -230,16 +238,21 @@ func (r *renderer) term(width int) *glamour.TermRenderer {
 
 // lines is md rendered at width, one terminal line each, with the code
 // block markers in place.
-func (r *renderer) lines(md string, width int) []string {
+func (r *renderer) lines(md string, width int) []string { return r.render(md, width).lines }
+
+// render is lines with the links: each is underlined, and its cells are
+// listed per line.
+func (r *renderer) render(md string, width int) rendered {
 	width = max(width, 10)
 	h := fnv.New64a()
 	fmt.Fprintf(h, "%d\x00%s", width, md)
 	key := h.Sum64()
-	if l, ok := r.cache[key]; ok {
-		return l
+	if res, ok := r.cache[key]; ok {
+		return res
 	}
 	var out string
-	src, tables := markTables(prepare(md))
+	marked, links := linkify(prepare(md))
+	src, tables := markTables(marked)
 	if t := r.term(width); t != nil {
 		if s, err := t.Render(markCode(src)); err == nil {
 			out = s
@@ -252,9 +265,11 @@ func (r *renderer) lines(md string, width int) []string {
 	for len(lines) > 0 && strings.TrimSpace(stripANSI(lines[0])) == "" {
 		lines = lines[1:]
 	}
+	lines, spans := readMarks(lines)
 	if len(r.cache) > 400 {
-		r.cache = map[uint64][]string{}
+		r.cache = map[uint64]rendered{}
 	}
-	r.cache[key] = lines
-	return lines
+	res := rendered{lines: lines, spans: spans, links: links}
+	r.cache[key] = res
+	return res
 }

@@ -237,6 +237,12 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 		m.focusComposer()
 	case "n":
 		return m.newChat(false)
+	case "O":
+		if links := m.linksOf(m.msgSel); len(links) > 1 {
+			m.openCmdline("link ")
+			return nil
+		}
+		return m.linkCommand(nil)
 	case "+":
 		m.openCmdline("tool ")
 	case "p":

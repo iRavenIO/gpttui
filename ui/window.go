@@ -139,10 +139,14 @@ type window struct {
 	imgBusy    bool // a picture is being fetched
 	retryArmed bool // a timer waits to fetch a failed picture again
 
-	lastShare    string          // the share id of the last link made here
-	tool         string          // the tool for the next message ("" none)
-	sentTool     string          // the tool of the message being sent, for a refused send
-	sureResearch bool            // deep research was confirmed for this send
+	lastShare    string                // the share id of the last link made here
+	tool         string                // the tool for the next message ("" none)
+	sentTool     string                // the tool of the message being sent, for a refused send
+	sureResearch bool                  // deep research was confirmed for this send
+	prev         map[string]*prevState // link previews, by address
+	prevBusy     bool                  // a preview is being fetched
+	prevArmed    bool                  // a timer waits to fetch a failed preview again
+	linkMemo     map[string][]link
 	pins         map[string]bool // chats pinned in gpttui itself
 	renameID     string          // the chat the ":rename" typed by the key is for
 	dictStarting bool
@@ -182,6 +186,7 @@ const (
 	hitAction
 	hitChip // the ✕ of an attached file
 	hitCopy // the Copy label of a code block: index is the message, act the block
+	hitLink // a link in an answer: index is the message, act the link
 )
 
 type hit struct {

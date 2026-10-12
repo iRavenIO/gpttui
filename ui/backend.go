@@ -94,6 +94,7 @@ type Options struct {
 	PasteAsFile int             // a paste longer than this many characters becomes a file (0: never)
 	PasteDir    string          // where pasted files are written ("" uses the system's temporary folder)
 	Images      string          // "off" draws no pictures and fetches none; else on
+	Previews    string          // "off" shows no link previews and no pictures from the web; else on
 	ImageDir    string          // where fetched pictures are kept (<id>.png)
 	Quit        <-chan struct{} // closing it closes the window (a closed terminal)
 	// Log records what happens (normal-mode keys, the status line), never
@@ -126,6 +127,22 @@ type Manager interface {
 // showed implements it; without it images stand as a line of text.
 type Imager interface {
 	Image(fileID string) ([]byte, error)
+}
+
+// WebImagePrefix starts the id of a picture that lives on the web: the
+// rest is its address, and the Imager fetches it from there.
+const WebImagePrefix = "url:"
+
+// WebPreview is what a link shows. Image is an address, or empty.
+type WebPreview struct {
+	Site, Title, Desc, Image string
+	IsImage                  bool // the link is a picture itself
+}
+
+// Previewer is optional: a Backend that can read the page a link points to
+// implements it, and answers show a card under them.
+type Previewer interface {
+	Preview(addr string) (WebPreview, error)
 }
 
 // Dictator is optional: a Backend that can turn speech into text for the

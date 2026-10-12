@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -98,10 +100,11 @@ func (m *window) imageLines(msg, n int, im Image, aw int) []chatLine {
 
 // imageOf is the picture a chat line stands for.
 func (m *window) imageOf(l chatLine) (Image, bool) {
-	if l.msg < 0 || l.msg >= len(m.thread.Messages) || l.img >= len(m.thread.Messages[l.msg].Images) {
+	pics := m.picList(l.msg)
+	if l.msg < 0 || l.img >= len(pics) {
 		return Image{}, false
 	}
-	return m.thread.Messages[l.msg].Images[l.img], true
+	return pics[l.img], true
 }
 
 func (m *window) drawImageNote(cv *tk.Canvas, x, y, w int, l chatLine) {
@@ -110,6 +113,9 @@ func (m *window) drawImageNote(cv *tk.Canvas, x, y, w int, l chatLine) {
 		return
 	}
 	text := "▣ Chart"
+	if addr, ok := strings.CutPrefix(im.FileID, WebImagePrefix); ok {
+		text = "▣ Picture · " + shortURL(addr)
+	}
 	if im.W > 0 && im.H > 0 {
 		text += fmt.Sprintf(" · %d×%d", im.W, im.H)
 	}
@@ -134,7 +140,11 @@ func (m *window) drawImageRow(cv *tk.Canvas, x, y, w int, l chatLine) {
 		return
 	}
 	if st := m.imgs[im.FileID]; st == nil || st.status != imgReady {
-		cv.Text(x, y, "◌ Loading the chart…", tk.Style{Faint: true}, w)
+		what := "chart"
+		if strings.HasPrefix(im.FileID, WebImagePrefix) {
+			what = "picture"
+		}
+		cv.Text(x, y, "◌ Loading the "+what+"…", tk.Style{Faint: true}, w)
 	}
 }
 
@@ -168,6 +178,10 @@ func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = m.imageLoaded(v)
 	case retryMsg:
 		m.retryArmed = false
+	case previewMsg:
+		m.previewLoaded(v)
+	case prevRetryMsg:
+		m.prevArmed = false
 	case copiedClearMsg:
 		if v.seq == m.copied.seq {
 			m.copied.on = false
@@ -178,7 +192,7 @@ func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	default:
 		_, cmd = m.update(msg)
 	}
-	return m, tea.Batch(cmd, m.wantImages())
+	return m, tea.Batch(cmd, m.wantImages(), m.wantPreviews())
 }
 
 // wantImages fetches the next picture on screen that is not here yet. One
@@ -191,8 +205,8 @@ func (m *window) wantImages() tea.Cmd {
 		return nil
 	}
 	has := false
-	for _, msg := range m.thread.Messages {
-		if len(msg.Images) > 0 {
+	for i := range m.thread.Messages {
+		if len(m.picList(i)) > 0 {
 			has = true
 			break
 		}
@@ -290,6 +304,10 @@ func imagePath(dir, id string) string {
 	if dir == "" {
 		dir = filepath.Join(os.TempDir(), "gpttui-images")
 	}
+	if strings.HasPrefix(id, WebImagePrefix) {
+		sum := sha256.Sum256([]byte(id))
+		return filepath.Join(dir, "web-"+hex.EncodeToString(sum[:12])+".png")
+	}
 	name := strings.Trim(reUnsafe.ReplaceAllString(id, "_"), "._")
 	if name == "" {
 		name = "image"
@@ -343,19 +361,19 @@ func loadImage(imager Imager, dir, id string) (path string, data []byte, w, h in
 // openImage opens picture n of the selected answer in the system viewer,
 // fetching it first when it is not on disk.
 func (m *window) openImage(n int) tea.Cmd {
-	msg, ok := m.selected()
+	_, ok := m.selected()
 	switch {
-	case !ok || len(msg.Images) == 0:
+	case !ok || len(m.picList(m.msgSel)) == 0:
 		return m.say("This message has no picture", true)
-	case n < 0 || n >= len(msg.Images):
-		return m.say(fmt.Sprintf("There is no picture %d; this message has %s", n+1, plural(len(msg.Images), "picture")), true)
+	case n < 0 || n >= len(m.picList(m.msgSel)):
+		return m.say(fmt.Sprintf("There is no picture %d; this message has %s", n+1, plural(len(m.picList(m.msgSel)), "picture")), true)
 	case !m.imagesOn():
 		return m.say("Pictures are off: set images = on in ~/.config/gpttui/config", true)
 	}
 	if _, ok := m.b.(Imager); !ok {
 		return m.say("Pictures are not available", true)
 	}
-	id := msg.Images[n].FileID
+	id := m.picList(m.msgSel)[n].FileID
 	if st := m.imgs[id]; st != nil && st.status == imgReady {
 		return m.launch(st.path)
 	}

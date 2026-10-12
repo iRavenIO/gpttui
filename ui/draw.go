@@ -327,6 +327,7 @@ const (
 	lineImageNote
 	lineWriting
 	lineActions
+	lineCard // a row of a link preview card
 )
 
 // chatLine is one row of the chat.
@@ -337,10 +338,11 @@ type chatLine struct {
 	bw    int // bubble width
 	block int // code block number
 	lang  string
-	img   int // image number in its message, for lineImage and lineImageNote
-	row   int // row of the image, for lineImage
-	rows  int // rows the image takes
-	cols  int // cells the image is wide
+	img   int        // image number in its message, for lineImage and lineImageNote
+	row   int        // row of the image, for lineImage
+	rows  int        // rows the image takes
+	cols  int        // cells the image is wide
+	links []linkSpan // cells of a lineAnswer that are links
 }
 
 func (m *window) bubbleMax(w int) int { return max(20, w*4/5) }
@@ -379,7 +381,8 @@ func (m *window) layoutMessages(msgs []Message, w int, writing bool, actionsAt i
 		out = append(out, chatLine{kind: lineName, text: "ChatGPT", msg: i})
 		streamingThis := writing && i == len(msgs)-1
 		hasText := strings.TrimSpace(msg.Text) != ""
-		if !hasText && len(msg.Images) == 0 {
+		pics := m.picList(i)
+		if !hasText && len(pics) == 0 {
 			if streamingThis {
 				out = append(out, chatLine{kind: lineWriting, msg: i})
 			}
@@ -388,8 +391,20 @@ func (m *window) layoutMessages(msgs []Message, w int, writing bool, actionsAt i
 		if hasText {
 			out = append(out, m.answerLines(i, msg.Text, w)...)
 		}
-		for n, im := range msg.Images {
-			out = append(out, m.imageLines(i, n, im, w-2)...)
+		own := len(msg.Images) + len(m.webImages(i))
+		next := own // the picture number of the next card's picture
+		for _, n := range m.cardLinks(i) {
+			p, ok := m.readyCard(i, n)
+			if !ok {
+				continue
+			}
+			out = append(out, m.cardLines(i, n, next, p, w-2)...)
+			if _, has := cardImage(p); has {
+				next++
+			}
+		}
+		for n := 0; n < own; n++ {
+			out = append(out, m.imageLines(i, n, pics[n], w-2)...)
 		}
 		if streamingThis {
 			out = append(out, chatLine{kind: lineWriting, msg: i})
@@ -431,7 +446,8 @@ func (m *window) answerLines(i int, text string, w int) []chatLine {
 		out = append(out, chatLine{kind: lineCodeBottom, msg: i, block: in})
 		in, region = 0, nil
 	}
-	for _, l := range m.md.lines(text, max(10, w-3)) {
+	rd := m.md.render(text, max(10, w-3))
+	for li, l := range rd.lines {
 		plain := stripANSI(l)
 		if in == 0 {
 			if loc := codeMarkRe.FindStringSubmatchIndex(plain); loc != nil {
@@ -443,7 +459,7 @@ func (m *window) answerLines(i int, text string, w int) []chatLine {
 				fmt.Sscanf(plain[loc[2]:loc[3]], "%d", &in)
 				continue
 			}
-			out = append(out, chatLine{kind: lineAnswer, text: l, msg: i})
+			out = append(out, chatLine{kind: lineAnswer, text: l, msg: i, links: rd.spans[li]})
 			continue
 		}
 		if codeEndRe.MatchString(plain) {
@@ -489,6 +505,14 @@ func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
 		m.drawLine(cv, ix, ly, iw, l)
 		if l.msg >= 0 {
 			m.hits = append(m.hits, hit{x: x + 1, y: ly, w: w - 2, h: 1, kind: hitMessage, index: l.msg})
+		}
+		if l.kind == lineAnswer && len(l.links) > 0 && !(m.streaming() && l.msg == len(m.thread.Messages)-1) && !tk.HasRTL(stripANSI(l.text)) {
+			for _, sp := range l.links {
+				m.hits = append(m.hits, hit{x: ix + 2 + sp.x0, y: ly, w: sp.x1 - sp.x0, h: 1, kind: hitLink, index: l.msg, act: sp.link})
+			}
+		}
+		if l.kind == lineCard {
+			m.hits = append(m.hits, hit{x: ix + 2, y: ly, w: min(l.cols, iw-2), h: 1, kind: hitLink, index: l.msg, act: l.img})
 		}
 		if l.kind == lineCodeTop {
 			if cx, cw, ok := m.copyLabelAt(ix+2, iw-2, l); ok {
@@ -590,7 +614,7 @@ func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) {
 				cv.Text(bx+2, y, l.text, inside, l.bw-4)
 			}
 		}
-	case lineAnswer, lineCodeTop, lineCodeBody, lineCodeBottom, lineImage, lineImageNote, lineWriting, lineActions:
+	case lineAnswer, lineCodeTop, lineCodeBody, lineCodeBottom, lineImage, lineImageNote, lineWriting, lineActions, lineCard:
 		bar := tk.Style{FG: m.theme.Line()}
 		if sel {
 			bar = tk.Style{FG: accent, Bold: true}
@@ -604,6 +628,8 @@ func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) {
 			cv.Text(ax, y, "●●●", tk.Style{FG: accent}, 3)
 		case lineCodeTop, lineCodeBody, lineCodeBottom:
 			m.drawCode(cv, ax, y, aw, l)
+		case lineCard:
+			m.drawCard(cv, ax, y, aw, l)
 		case lineImage:
 			m.drawImageRow(cv, ax, y, aw, l)
 		case lineImageNote:
@@ -734,6 +760,7 @@ func helpLines() [][2]string {
 		{"h l  tab", "the conversations or the chat; tab goes on to the composer"},
 		{"enter", "open the conversation; in the chat, write"},
 		{"#", "Chats"},
+		{"O", "open the selected answer's link in your browser; with several, the command line lists them (:link N). Clicking a link opens it too"},
 		{"+", "choose a tool for the next message: search, research, image, sketch, think (:tool NAME; off clears)"},
 		{"p", "pin or unpin the conversation (no limit; kept by gpttui, pinned ones go first)"},
 		{"e", "rename the conversation: edit its title on the command line, enter saves it in ChatGPT"},
@@ -781,6 +808,7 @@ func helpLines() [][2]string {
 		[2]string{"read_aloud", "chatgpt plays ChatGPT's voice (mpv, ffplay, pw-play or paplay); susu hands it to susu"},
 		[2]string{"voice", "ChatGPT's voice for reading aloud: " + strings.Join(voices, ", ")},
 		[2]string{"paste_as_file", "a paste longer than this many characters (or over 40 lines) becomes an attached file; default 2000, 0 never"},
+		[2]string{"previews", "on (default) shows a card under an answer for its first links and draws ![pictures] from the web, fetched by gpttui to public addresses only; off shows neither"},
 		[2]string{"images", "on (default) draws charts and images in the answers; off shows one line and fetches nothing (GPTTUI_IMAGES=kitty|sixel|off picks the terminal's way)"},
 	)
 	return out

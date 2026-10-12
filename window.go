@@ -11,9 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"gitlab.com/koushamad/gpttui/engine"
 	"gitlab.com/koushamad/gpttui/ui"
+	"gitlab.com/koushamad/gpttui/web"
 )
 
 // runWindow starts the engine, opens the window and shuts the engine down
@@ -66,6 +68,7 @@ func runWindow() error {
 		PasteAsFile: pasteAsFile(cfg),
 		PasteDir:    filepath.Join(engine.DataDir(), "paste"),
 		Images:      cfg["images"],
+		Previews:    cfg["previews"],
 		ImageDir:    filepath.Join(engine.DataDir(), "images"),
 		Quit:        hup.Done(),
 	})
@@ -186,8 +189,22 @@ func uiImages(ims []engine.Image) []ui.Image {
 
 // Image fetches a picture ChatGPT showed (ui.Imager).
 func (b backend) Image(fileID string) ([]byte, error) {
+	if addr, ok := strings.CutPrefix(fileID, ui.WebImagePrefix); ok {
+		// a picture from the web, fetched here and not through the page
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return web.Image(ctx, addr)
+	}
 	data, err := b.e.Image(fileID)
 	return data, uiErr(err)
+}
+
+// Preview reads the page a link points to (ui.Previewer).
+func (b backend) Preview(addr string) (ui.WebPreview, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	p, err := web.Fetch(ctx, addr)
+	return ui.WebPreview{Site: p.Site, Title: p.Title, Desc: p.Desc, Image: p.Image, IsImage: p.IsImage}, err
 }
 
 func (b backend) Stop() error { return uiErr(b.e.Stop()) }

@@ -68,6 +68,15 @@ click them too.
   is sent. The tool is picked in the page's own "+" menu when the message
   goes out (see `docs/composer-tools.md`). Study and canvas are not in this
   account's menu.
+- Links in answers are underlined; click one, or press `O` (`:link N` when
+  there are several), to open it in your browser. Under a finished answer
+  its first three links get a preview card: the site, the page's title and
+  description, and its own picture. Pictures written as `![alt](address)`
+  are drawn too. They load by themselves for the messages on screen, one at
+  a time; the fetching is done by gpttui itself (not the ChatGPT page) and
+  only to public web addresses, never to this machine or its network. Set
+  `previews = off` in `~/.config/gpttui/config` to turn the cards and web
+  pictures off.
 - The saved list drops a conversation you deleted in ChatGPT as soon as the
   first page of the list is read again.
 - `a` (or `:attach PATH...`) attaches files to the next message; Tab
@@ -106,6 +115,7 @@ read_aloud = chatgpt   # chatgpt (ChatGPT's own voice) or susu
 voice = cove           # ChatGPT's read aloud voice
 paste_as_file = 2000   # a longer paste becomes a file; 0 never
 images = on            # on or off: draw charts and images in the answers
+previews = on          # on or off: link cards and pictures from the web in the answers
 ```
 
 ## Charts and images

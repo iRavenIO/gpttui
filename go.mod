@@ -13,6 +13,7 @@ require (
 	github.com/muesli/termenv v0.16.0
 	gitlab.com/koushamad/tuikit v0.0.0-20261010234457-826e4ca12f9f
 	golang.org/x/image v0.47.0
+	golang.org/x/net v0.38.0
 	golang.org/x/sys v0.49.0
 	golang.org/x/term v0.47.0
 )
@@ -45,6 +46,5 @@ require (
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	github.com/yuin/goldmark v1.7.13 // indirect
 	github.com/yuin/goldmark-emoji v1.0.6 // indirect
-	golang.org/x/net v0.38.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
 )

@@ -36,7 +36,7 @@ func (m *window) actionsAt() int {
 		return -1
 	}
 	msg := m.thread.Messages[i]
-	if msg.Role != "assistant" || (strings.TrimSpace(msg.Text) == "" && len(msg.Images) == 0) {
+	if msg.Role != "assistant" || (strings.TrimSpace(msg.Text) == "" && len(m.picList(i)) == 0) {
 		return -1
 	}
 	if m.streaming() && i == len(m.thread.Messages)-1 {
@@ -60,7 +60,7 @@ func (m *window) actions(i int) []action {
 	if hasText {
 		out = append(out, action{actRead, "r", read})
 	}
-	if len(msg.Images) > 0 && m.imagesOn() {
+	if len(m.picList(i)) > 0 && m.imagesOn() {
 		out = append(out, action{actOpen, "o", "Open picture"})
 	}
 	if n := len(codeBlocks(m.thread.Messages[i].Text)); n > 0 {

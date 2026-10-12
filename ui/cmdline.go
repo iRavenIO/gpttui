@@ -23,6 +23,7 @@ var commands = []struct{ name, args, help string }{
 	{"pin", "", "pin or unpin the selected (or open) conversation; no limit (also p)"},
 	{"delete", "", "delete the selected (or open) conversation from your ChatGPT account; asks first (also D)"},
 	{"tool", "[NAME]", "use a ChatGPT tool for the next message: search, research, image, sketch, think; off clears (also +)"},
+	{"link", "[N]", "open link N of the selected answer in your browser; alone, open the only one (also O)"},
 	{"model", "[SLUG]", "use this model for new chats; alone, list them"},
 	{"voice", "[NAME]", "the voice for reading aloud; alone, show it"},
 	{"copy", "[N]", "copy the selected answer, or its code block N (also y, Ny)"},
@@ -125,6 +126,8 @@ func (m *window) Suggest(l *cmdline.Line) ([]cmdline.Suggestion, int) {
 			opts = append(opts, cmdline.Suggestion{Insert: md.Slug, Label: md.Slug, Detail: md.Title})
 		}
 		return cmdline.Match(opts, word), from
+	case "link":
+		return cmdline.Match(m.suggestLinks(word), word), from
 	case "tool":
 		var opts []cmdline.Suggestion
 		for _, t := range tools {
@@ -262,6 +265,8 @@ func (m *window) execute(line string) tea.Cmd {
 			return m.setModel("")
 		}
 		return m.setModel(p.args[0])
+	case "link":
+		return m.linkCommand(p.args)
 	case "tool":
 		return m.setTool(p.args)
 	case "voice":
