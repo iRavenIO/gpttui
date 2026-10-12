@@ -90,6 +90,8 @@ type Options struct {
 	Model       string          // the model shown in the status line at start
 	HistoryPath string          // the ":" line's history ("" keeps none)
 	CachePath   string          // the list saved on disk ("" keeps none)
+	Images      string          // "off" draws no pictures and fetches none; else on
+	ImageDir    string          // where fetched pictures are kept (<id>.png)
 	Quit        <-chan struct{} // closing it closes the window (a closed terminal)
 	// Log records what happens (normal-mode keys, the status line), never
 	// typed text; nil logs nothing.

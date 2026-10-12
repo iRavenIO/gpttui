@@ -40,14 +40,24 @@ func fence(line string) (indent int, ch byte, n int, rest string, ok bool) {
 	return indent, ch, n, rest, true
 }
 
-// scanFences walks md's lines and calls open (when set) at each opening
-// fence with the block number (from 1) and the line index. An unclosed
-// block (an answer still streaming) counts with what it has so far.
-func scanFences(md string, open func(n, line int)) []codeBlock {
+// fenceSpan is where one fenced block sits in md: the line of its opening
+// fence, the line of its closing one (the last line when the block is
+// unclosed), and the fence itself.
+type fenceSpan struct {
+	n, open, close int
+	closed         bool
+	indent, fence  string
+}
+
+// scanFences walks md's lines. An unclosed block (an answer still
+// streaming) counts with what it has so far.
+func scanFences(md string) ([]codeBlock, []fenceSpan) {
 	var out []codeBlock
+	var spans []fenceSpan
 	var body []string
 	in, ind, fch, flen, lang := false, 0, byte(0), 0, ""
-	for i, line := range strings.Split(md, "\n") {
+	lines := strings.Split(md, "\n")
+	for i, line := range lines {
 		if !in {
 			indent, ch, n, rest, ok := fence(line)
 			if !ok {
@@ -57,13 +67,12 @@ func scanFences(md string, open func(n, line int)) []codeBlock {
 			if f := strings.Fields(rest); len(f) > 0 {
 				lang = f[0]
 			}
-			if open != nil {
-				open(len(out)+1, i)
-			}
+			spans = append(spans, fenceSpan{n: len(out) + 1, open: i, indent: line[:indent], fence: strings.Repeat(string(ch), n)})
 			continue
 		}
 		if _, ch, n, rest, ok := fence(line); ok && ch == fch && n >= flen && rest == "" {
 			out = append(out, codeBlock{Lang: lang, Body: strings.Join(body, "\n")})
+			spans[len(spans)-1].close, spans[len(spans)-1].closed = i, true
 			in = false
 			continue
 		}
@@ -75,34 +84,54 @@ func scanFences(md string, open func(n, line int)) []codeBlock {
 	}
 	if in {
 		out = append(out, codeBlock{Lang: lang, Body: strings.Join(body, "\n")})
+		spans[len(spans)-1].close = len(lines) - 1
 	}
-	return out
+	return out, spans
 }
 
 // codeBlocks are the fenced blocks of md, numbered from 1 in order.
-func codeBlocks(md string) []codeBlock { return scanFences(md, nil) }
+func codeBlocks(md string) []codeBlock {
+	blocks, _ := scanFences(md)
+	return blocks
+}
 
-// codeMarkPrefix stands alone in a paragraph before block N, so the
-// rendered view can put the block's label in its place.
-const codeMarkPrefix = "GPTTUICODEMARK"
+// The markers stand alone in a paragraph before and after block N, so the
+// rendered view knows which lines are code and can draw the box.
+const (
+	codeMarkPrefix = "GPTTUICODEMARK"
+	codeEndPrefix  = "GPTTUICODEEND"
+)
 
-var codeMarkRe = regexp.MustCompile(codeMarkPrefix + `(\d+)`)
+var (
+	codeMarkRe = regexp.MustCompile(codeMarkPrefix + `(\d+)`)
+	codeEndRe  = regexp.MustCompile(codeEndPrefix + `(\d+)`)
+)
 
-// markCode puts a marker paragraph before each fenced block.
+// markCode puts a marker paragraph before and after each fenced block. A
+// block still open gets its closing fence, so it renders as a block.
 func markCode(md string) string {
-	at := map[int]int{} // line -> block number
-	scanFences(md, func(n, line int) { at[line] = n })
-	if len(at) == 0 {
+	_, spans := scanFences(md)
+	if len(spans) == 0 {
 		return md
+	}
+	before, after := map[int]fenceSpan{}, map[int]fenceSpan{}
+	for _, s := range spans {
+		before[s.open] = s
+		after[s.close] = s
 	}
 	lines := strings.Split(md, "\n")
 	var b strings.Builder
 	for i, l := range lines {
-		if n, ok := at[i]; ok {
-			indent := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
-			fmt.Fprintf(&b, "\n%s%s%d\n\n", indent, codeMarkPrefix, n)
+		if s, ok := before[i]; ok {
+			fmt.Fprintf(&b, "\n%s%s%d\n\n", s.indent, codeMarkPrefix, s.n)
 		}
 		b.WriteString(l)
+		if s, ok := after[i]; ok {
+			if !s.closed {
+				fmt.Fprintf(&b, "\n%s%s", s.indent, s.fence)
+			}
+			fmt.Fprintf(&b, "\n\n%s%s%d\n", s.indent, codeEndPrefix, s.n)
+		}
 		if i < len(lines)-1 {
 			b.WriteByte('\n')
 		}
@@ -124,6 +153,7 @@ var (
 // plainText is md as words to read aloud: code blocks, marks and links'
 // targets go; the words stay.
 func plainText(md string) string {
+	md = prepare(md)
 	var keep []string
 	in, fch, flen := false, byte(0), 0
 	for _, l := range strings.Split(md, "\n") {
@@ -165,6 +195,9 @@ func newRenderer(mode tk.ColorMode, dark bool) *renderer {
 	return &renderer{mode: mode, dark: dark, tr: map[int]*glamour.TermRenderer{}, cache: map[uint64][]string{}}
 }
 
+// codeMargin is the indent glamour gives code; the box takes it off.
+const codeMargin = 2
+
 func uintPtr(u uint) *uint { return &u }
 
 func (r *renderer) term(width int) *glamour.TermRenderer {
@@ -185,6 +218,7 @@ func (r *renderer) term(width int) *glamour.TermRenderer {
 		profile = termenv.ANSI256
 	}
 	st.Document.Margin = uintPtr(0)
+	st.CodeBlock.Margin = uintPtr(codeMargin)
 	st.Document.BlockPrefix, st.Document.BlockSuffix = "", ""
 	t, err := glamour.NewTermRenderer(glamour.WithStyles(st), glamour.WithColorProfile(profile), glamour.WithWordWrap(width))
 	if err != nil {
@@ -206,7 +240,7 @@ func (r *renderer) lines(md string, width int) []string {
 	}
 	var out string
 	if t := r.term(width); t != nil {
-		if s, err := t.Render(markCode(md)); err == nil {
+		if s, err := t.Render(markCode(prepare(md))); err == nil {
 			out = s
 		}
 	}

@@ -61,6 +61,8 @@ func runWindow() error {
 		Voice:       cfg["voice"],
 		HistoryPath: filepath.Join(engine.DataDir(), "cmd_history"),
 		CachePath:   cachePath(),
+		Images:      cfg["images"],
+		ImageDir:    filepath.Join(engine.DataDir(), "images"),
 		Quit:        hup.Done(),
 	})
 }

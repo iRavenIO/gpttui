@@ -409,7 +409,7 @@ func TestCodeBlocks(t *testing.T) {
 	}
 	marked := markCode(md)
 	for n := 1; n <= 4; n++ {
-		if !strings.Contains(marked, fmt.Sprintf("%s%d\n", codeMarkPrefix, n)) {
+		if !strings.Contains(marked, fmt.Sprintf("%s%d\n", codeMarkPrefix, n)) || !strings.Contains(marked, fmt.Sprintf("%s%d\n", codeEndPrefix, n)) {
 			t.Fatalf("marker %d missing:\n%s", n, marked)
 		}
 	}
@@ -423,10 +423,10 @@ func TestRenderedBlocksAreNumbered(t *testing.T) {
 	m.thread = Thread{ID: "c", Messages: []Message{{ID: "a", Role: "assistant", Text: cannedAnswer}}}
 	var nums []int
 	for _, l := range m.layout(80) {
-		if l.kind == lineCode {
+		if l.kind == lineCodeTop {
 			nums = append(nums, l.block)
 		}
-		if strings.Contains(stripANSI(l.text), codeMarkPrefix) {
+		if strings.Contains(stripANSI(l.text), codeMarkPrefix) || strings.Contains(stripANSI(l.text), codeEndPrefix) {
 			t.Fatal("a marker leaked into the view")
 		}
 	}

@@ -21,7 +21,7 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 	if msg.Action == tea.MouseActionMotion {
 		// only the action row reacts to the mouse passing over it
 		m.hover = hit{}
-		if at != nil && at.kind == hitAction {
+		if at != nil && (at.kind == hitAction || at.kind == hitCopy) {
 			m.hover = *at
 		}
 		return nil
@@ -57,7 +57,14 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 	if m.filtering {
 		m.filtering = false
 	}
+	if at.kind != hitCopy {
+		m.walk.on = false
+	}
 	switch at.kind {
+	case hitCopy:
+		m.leaveComposer(paneChat)
+		m.msgSel = at.index
+		return m.copyCode(at.act)
 	case hitConv:
 		m.focus, m.listSel = paneList, at.index
 		if m.ta.Focused() {
@@ -89,7 +96,7 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 func (m *window) hitAt(x, y int) *hit {
 	rank := func(k hitKind) int {
 		switch k {
-		case hitAction:
+		case hitAction, hitCopy:
 			return 2
 		case hitConv, hitMessage:
 			return 1
