@@ -763,7 +763,7 @@ func (m *window) send() tea.Cmd {
 	m.ta.Blur()
 	b := m.b
 	return func() tea.Msg {
-		ch, err := b.Send(text)
+		ch, err := b.Send(text, nil)
 		return sentMsg{ch: ch, err: err}
 	}
 }

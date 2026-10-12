@@ -534,3 +534,99 @@ Behaviour:
 ## Out of scope
 
 File uploads, images, projects, packaging, susu skill.
+
+## Phase 3: rich answers, charts, attachments (2026-10-12)
+
+What the owner asked for: answers formatted like ChatGPT (markdown and
+charts), each code block on its own with its own Copy, attaching files,
+and pasting as a file.
+
+### Facts measured on 2026-10-12 (live, temporary chat)
+
+- The composer has four hidden `input[type=file]`: three take images
+  (`accept="image/*"`, one with `capture`) and one takes any file
+  (`accept=""`, `multiple`). CDP `DOM.setFileInputFiles` on the any-file
+  input attaches like the user's own picker: the page then POSTs
+  `/backend-api/files` and `/backend-api/files/process_upload_stream` by
+  itself and shows the file name in the form. The send that follows
+  carries `metadata.attachments:[{id,mime_type,name,size}]` on the user
+  message. No request is made by gpttui: the page does the upload.
+- A Python chart is a message with `author.role = "tool"`, content_type
+  `execution_output`, text `<<ImageDisplayed>>`, and
+  `metadata.aggregate_result.messages[]` items
+  `{message_type:"image", image_url:"sediment://file_...", width, height}`.
+  Images made by the model, and images the user uploaded, are
+  `multimodal_text` parts `{content_type:"image_asset_pointer",
+  asset_pointer:"sediment://file_..." | "file-service://file-...", width, height}`.
+- `GET /backend-api/files/download/<file id>` (no other query) returns
+  `{status:"success", download_url:"https://chatgpt.com/backend-api/estuary/content?...", file_size_bytes}`;
+  with `?conversation_id=` it gave 404. The download_url is same origin
+  and is fetched in the page like any other call.
+- Answer text carries ChatGPT's own markup that the web app turns into
+  widgets: `<FileCite ref_id="turn0file0" />` and similar tags, and the
+  private-use citation marks (U+E200 cite U+E202 ref U+E201). Math comes
+  as LaTeX: `\( ... \)`, `\[ ... \]`, `$$ ... $$`.
+- `testdata/stream-chart.txt` is a real stream with an attached file and
+  a chart (token redacted).
+
+### Contract (package ui, the engine adapter follows it)
+
+```go
+type Attachment struct{ Name, Mime string; Size int64 } // a file on a user message
+type Image struct{ FileID string; W, H int }             // a picture ChatGPT showed
+// Message gains Attachments []Attachment and Images []Image.
+// Event gains Images []Image: every image of this answer so far.
+Send(text string, files []string) (<-chan Event, error)  // files: local paths
+type Imager interface{ Image(fileID string) ([]byte, error) } // optional
+```
+
+Engine: `Send(text, files)` attaches the files to the any-file input
+first, waits until the page shows every file and no upload is running
+(at most 2 minutes, then a plain sentence), then types and sends as
+before. Text may be empty when there are files. A file that is missing,
+a directory, or over 512 MB is refused before anything is touched.
+`Image(id)` returns the bytes (base64 in the bridge). Thread parsing
+gives images of tool messages to the next visible assistant message (a
+chart with no answer after it becomes an assistant message with only
+images), `image_asset_pointer` parts to their own message, and user
+`metadata.attachments` to the user message. The stream decoder reports
+the same images in `Update.Images`. `gpttui ask --file PATH` (repeatable)
+attaches from the command line.
+
+### Rendering (ui)
+
+- Code blocks are drawn in their own rounded box: language on the left
+  of the top edge, `⧉ Copy` on the right. Clicking Copy copies that block
+  and shows `✓ Copied` for 2 s. By keyboard, `]` and `[` walk the code
+  blocks of the chat (selecting their message), `y` or Enter copies the
+  walked-to block, Esc leaves it; `1y`..`9y` and `Y` stay.
+- ChatGPT's widget markup (`<FileCite .../>` and the like, the private-use
+  citation marks) is removed before rendering and before copy and read
+  aloud. LaTeX becomes readable Unicode (x², ≤, √, α, a/b, …); display
+  math stands on its own line.
+- Images (charts) are drawn inside the answer at the pane width (at most
+  20 rows), with the kitty graphics protocol (kitty, Ghostty, WezTerm) or
+  Sixel (foot, WezTerm, iTerm2), found by asking the terminal, as msgtui
+  does. Elsewhere a framed line `Chart · 790×489 · o opens it` stands in.
+  `o` on a message opens its image in the system viewer (xdg-open, open)
+  from `<data>/images/<file id>.png`. Images are fetched only for the
+  thread on screen and kept on disk. Setting `images = on|off`
+  (default on).
+
+### Attachments (ui)
+
+- Files waiting to be sent are chips on the composer's top edge:
+  `name · size ✕`. `:attach PATH...` (paths complete, `~` works),
+  `a` in normal mode opens `:attach `, `:detach [N]` (all without N),
+  Backspace in an empty composer takes the last chip off, clicking ✕
+  takes that one off. Enter sends text and chips together; a refused
+  send keeps both.
+- A paste longer than `paste_as_file` characters (default 2000, 0 = never)
+  or more than 40 lines becomes a chip `Pasted text.txt` (numbered when
+  there are several), saved 0600 in `<data>/paste/`, deleted once sent or
+  taken off. A paste that is only file paths or `file://` URIs (a file
+  dropped on the terminal) attaches those files.
+- ctrl+v in the composer attaches an image from the clipboard
+  (`wl-paste`, `xclip`, macOS `osascript`) as `Pasted image.png`; when
+  the clipboard has no image it pastes its text by the rule above.
+- A user message shows its attachments as chips in its bubble.

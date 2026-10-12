@@ -20,6 +20,20 @@ type Conversation struct {
 type Message struct {
 	ID, Role, Text string
 	Created        time.Time
+	Attachments    []Attachment // files sent with a user message
+	Images         []Image      // pictures shown with the message (charts)
+}
+
+// Attachment is a file on a user message.
+type Attachment struct {
+	Name, Mime string
+	Size       int64
+}
+
+// Image is a picture ChatGPT showed: a chart, a made image or an upload.
+type Image struct {
+	FileID string
+	W, H   int
 }
 
 // Thread is an open conversation.
@@ -39,7 +53,8 @@ type Event struct {
 	Kind                      string // "start" | "delta" | "done" | "error"
 	ConversationID, MessageID string
 	Text                      string
-	Title                     string // the new chat's title, on "done" when the stream named it
+	Title                     string  // the new chat's title, on "done" when the stream named it
+	Images                    []Image // every image of this answer so far
 	Err                       error
 }
 
@@ -51,7 +66,9 @@ type Backend interface {
 	// Title fetches that one conversation (never the list) for its title.
 	Title(id string) (string, error)
 	New(temporary bool) error
-	Send(text string) (<-chan Event, error)
+	// Send sends text with the local files attached (text may be empty
+	// when there are files).
+	Send(text string, files []string) (<-chan Event, error)
 	Stop() error
 	Models() ([]Model, error)
 	Speak(conversationID, messageID, voice string) ([]byte, error)
@@ -84,6 +101,12 @@ type Options struct {
 type Sharer interface {
 	Share(conversationID string) (url, shareID string, err error)
 	Unshare(shareID string) error
+}
+
+// Imager is optional: a Backend that can fetch the pictures ChatGPT
+// showed implements it; without it images stand as a line of text.
+type Imager interface {
+	Image(fileID string) ([]byte, error)
 }
 
 // Dictator is optional: a Backend that can turn speech into text for the

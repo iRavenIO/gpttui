@@ -65,7 +65,7 @@ func (f *fakeBackend) New(temporary bool) error {
 	return nil
 }
 
-func (f *fakeBackend) Send(text string) (<-chan Event, error) {
+func (f *fakeBackend) Send(text string, files []string) (<-chan Event, error) {
 	f.log("send " + text)
 	if f.sendErr != nil {
 		return nil, f.sendErr
