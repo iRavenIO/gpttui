@@ -3,6 +3,7 @@ package ui
 import (
 	tea "github.com/charmbracelet/bubbletea"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -258,9 +259,10 @@ func parseAttrs(s string) map[string]string {
 // widgetCtx is what rendering needs besides the tree.
 type widgetCtx struct {
 	sources map[string]Source
-	speech  bool // for reading aloud: no chips, no cards
-	quoted  bool // inside a quoted card already
-	depth   int  // tags this is inside
+	speech  bool              // for reading aloud: no chips, no cards
+	quoted  bool              // inside a quoted card already
+	state   map[string]string // useState defaults: the choice a radio group starts on
+	depth   int               // tags this is inside
 }
 
 // renderWidgets is md with its widget tags turned into markdown. sources
@@ -270,14 +272,15 @@ func renderWidgets(md string, sources map[string]Source, speech bool) string {
 		return md
 	}
 	md = dropPartialTag(md)
-	return cleanDSL(mapProse(md, func(s string) string {
+	state := stateDefaults(md)
+	return renderMermaid(cleanDSL(mapProse(md, func(s string) string {
 		if !strings.Contains(s, "<") {
 			return s
 		}
 		root := parseWidgets(s)
-		out := (&widgetCtx{sources: sources, speech: speech}).render(root)
+		out := (&widgetCtx{sources: sources, speech: speech, state: state}).render(root)
 		return reManyBlank.ReplaceAllString(out, "\n\n")
-	}))
+	})))
 }
 
 func (c *widgetCtx) kids(n *wnode) string {
@@ -364,16 +367,23 @@ func (c *widgetCtx) render(n *wnode) string {
 			return block("**" + inner + "**")
 		}
 		return block("### " + inner)
-	case "grid", "grid-item":
+	case "grid":
+		return c.grid(n)
+	case "grid-item":
 		return block(c.kids(n))
 	case "radio-group":
 		in := *c
 		in.depth++
+		chosen := c.resolve(n.attrs["value"])
 		var lines []string
 		for _, k := range n.kids {
 			if k.tag == "radio" {
 				if t := strings.TrimSpace(in.render(&wnode{tag: "root", kids: k.kids})); t != "" {
-					lines = append(lines, "○ "+t)
+					mark := "○ "
+					if chosen != "" && c.resolve(k.attrs["value"]) == chosen {
+						mark = "● "
+					}
+					lines = append(lines, mark+t)
 				}
 			}
 		}
@@ -618,4 +628,71 @@ func fenced(lang, code string) string {
 		fence += "`"
 	}
 	return fence + strings.TrimSpace(lang) + "\n" + strings.Join(lines, "\n") + "\n" + fence
+}
+
+var (
+	reUseState = regexp.MustCompile(`\{@\w+\s+const\s+\[\s*(\w+)\s*,\s*\w+\s*\]\s*=\s*\w+\.useState\(\s*(?:"([^"]*)"|'([^']*)'|([\w.-]+))?\s*\)\s*\}`)
+	reIdent    = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+)
+
+// stateDefaults reads the useState defaults a card starts with:
+// {@body const [kind,setKind] = DIL.useState("football")} gives kind=football.
+func stateDefaults(md string) map[string]string {
+	if !strings.Contains(md, "useState") {
+		return nil
+	}
+	out := map[string]string{}
+	for _, m := range reUseState.FindAllStringSubmatch(md, -1) {
+		out[m[1]] = m[2] + m[3] + m[4]
+	}
+	return out
+}
+
+// resolve is an attribute value: a state name gives its default, anything
+// else is the text itself.
+func (c *widgetCtx) resolve(v string) string {
+	v = strings.TrimSpace(v)
+	if reIdent.MatchString(v) {
+		if d, ok := c.state[v]; ok {
+			return d
+		}
+	}
+	return v
+}
+
+// grid lays its items out in columns as a table, each cell on one line;
+// with block content inside or one column it stays a list of blocks.
+func (c *widgetCtx) grid(n *wnode) string {
+	cols, _ := strconv.Atoi(strings.TrimSpace(n.attrs["columns"]))
+	var cells []string
+	in := *c
+	in.quoted = true // a card in a cell is no quote
+	for _, k := range n.kids {
+		if k.tag != "grid-item" {
+			continue
+		}
+		t := strings.TrimSpace(in.kids(k))
+		if t == "" {
+			continue
+		}
+		if hasBlockMarkup(t) || strings.Contains(t, "\n- ") {
+			return block(c.kids(n))
+		}
+		t = strings.Join(strings.Fields(strings.NewReplacer("\n\n", " · ", "\n", " ", "|", "\\|").Replace(t)), " ")
+		cells = append(cells, t)
+	}
+	if cols < 2 || len(cells) < 2 || c.speech {
+		return block(c.kids(n))
+	}
+	cols = min(cols, len(cells))
+	var b strings.Builder
+	for i := 0; i < len(cells); i += cols {
+		row := make([]string, cols)
+		copy(row, cells[i:min(i+cols, len(cells))])
+		b.WriteString("| " + strings.Join(row, " | ") + " |\n")
+		if i == 0 {
+			b.WriteString("|" + strings.Repeat("---|", cols) + "\n")
+		}
+	}
+	return block(b.String())
 }

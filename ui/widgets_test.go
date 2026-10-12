@@ -274,8 +274,13 @@ func TestGenerativeUIBecomesReadableMarkdown(t *testing.T) {
 		}
 	}
 	// the code block is not indented as markdown would read it as a quote of code
+	inCode := false
 	for _, l := range strings.Split(got, "\n") {
-		if strings.HasPrefix(l, "    ") && !strings.HasPrefix(strings.TrimSpace(l), "A[") && !strings.HasPrefix(strings.TrimSpace(l), "B ") && !strings.HasPrefix(strings.TrimSpace(l), "B[") && !strings.HasPrefix(strings.TrimSpace(l), "C") {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			inCode = !inCode
+			continue
+		}
+		if !inCode && strings.HasPrefix(l, "    ") {
 			t.Errorf("indented line outside code: %q", l)
 		}
 	}

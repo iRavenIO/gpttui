@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 )
 
@@ -50,8 +51,13 @@ func chartMarkdown(content string) string {
 			seriesNames = append(seriesNames, firstOf(s.Label, title(s.DataKey)))
 		}
 		if len(seriesKeys) == 0 { // no series listed: every number that is not the label
-			for k, v := range c.Data[0] {
-				if _, isNum := v.(float64); isNum && k != c.XKey {
+			keys := make([]string, 0, len(c.Data[0]))
+			for k := range c.Data[0] {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys) // a map has no order, the columns must
+			for _, k := range keys {
+				if _, isNum := c.Data[0][k].(float64); isNum && k != c.XKey {
 					seriesKeys = append(seriesKeys, k)
 					seriesNames = append(seriesNames, title(k))
 				}
@@ -70,6 +76,20 @@ func chartMarkdown(content string) string {
 		fmt.Fprintf(&b, "\n\n*%s*", strings.ReplaceAll(d, "*", ""))
 	}
 	b.WriteString("\n\n")
+	if !pie && (c.Type == "line" || c.Type == "area") && len(c.Data) > 1 {
+		labels := make([]string, len(c.Data))
+		series := make([][]float64, len(seriesKeys))
+		for i, row := range c.Data {
+			labels[i] = fmt.Sprint(row[label])
+			for k, key := range seriesKeys {
+				v, _ := row[key].(float64)
+				series[k] = append(series[k], v)
+			}
+		}
+		if plot := linePlot(labels, seriesNames, series); plot != "" {
+			return b.String() + plot
+		}
+	}
 	if len(seriesKeys) == 1 {
 		key := seriesKeys[0]
 		vals := make([]float64, len(c.Data))
@@ -85,6 +105,13 @@ func chartMarkdown(content string) string {
 		head := seriesNames[0]
 		if pie {
 			head = "Share"
+			names := make([]string, len(c.Data))
+			for i, row := range c.Data {
+				names[i] = fmt.Sprint(row[label])
+			}
+			if bar := pieBar(names, vals); bar != "" {
+				return b.String() + bar
+			}
 		}
 		fmt.Fprintf(&b, "| %s |  | %s |\n|---|---|---:|\n", cell(title(label)), cell(head))
 		for i, row := range c.Data {
