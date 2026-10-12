@@ -239,15 +239,16 @@ func (r *renderer) lines(md string, width int) []string {
 		return l
 	}
 	var out string
+	src, tables := markTables(prepare(md))
 	if t := r.term(width); t != nil {
-		if s, err := t.Render(markCode(prepare(md))); err == nil {
+		if s, err := t.Render(markCode(src)); err == nil {
 			out = s
 		}
 	}
 	if out == "" {
 		out = strings.Join(tk.Wrap(md, width), "\n")
 	}
-	lines := strings.Split(strings.TrimRight(out, "\n "), "\n")
+	lines := r.placeTables(strings.Split(strings.TrimRight(out, "\n "), "\n"), tables, width)
 	for len(lines) > 0 && strings.TrimSpace(stripANSI(lines[0])) == "" {
 		lines = lines[1:]
 	}

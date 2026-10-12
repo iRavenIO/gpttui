@@ -600,6 +600,13 @@ attaches from the command line.
   and shows `✓ Copied` for 2 s. By keyboard, `]` and `[` walk the code
   blocks of the chat (selecting their message), `y` or Enter copies the
   walked-to block, Esc leaves it; `1y`..`9y` and `Y` stay.
+- Markdown tables are drawn by `ui/table.go`, not glamour: a rounded box,
+  bold header row, `│` between columns, a rule under the header,
+  columns as wide as their content and shrunk (cells wrapped, at most 8
+  lines) to the pane width; `:--`/`--:` alignment and inline bold, italic
+  and code in cells are kept. A table still streaming (header and
+  delimiter only, a short last row) is drawn as far as it goes; a header
+  alone stays text; tables in code fences are left alone.
 - ChatGPT's widget markup (`<FileCite .../>` and the like, the private-use
   citation marks) is removed before rendering and before copy and read
   aloud. LaTeX becomes readable Unicode (x², ≤, √, α, a/b, …); display
