@@ -177,3 +177,96 @@ func TestPumpPassesImages(t *testing.T) {
 		t.Errorf("last = %+v", last)
 	}
 }
+
+func TestParseThreadToolMessageParts(t *testing.T) {
+	body := `{"title":"T","current_node":"a","mapping":{
+	 "u":{"parent":"","message":{"id":"u1","create_time":1,"author":{"role":"user"},"content":{"content_type":"text","parts":["draw"]},"metadata":{}}},
+	 "t":{"parent":"u","message":{"id":"t1","create_time":2,"author":{"role":"tool"},"content":{"content_type":"multimodal_text","parts":[{"content_type":"image_asset_pointer","asset_pointer":"sediment://file_gen","width":1024,"height":1024}]},"metadata":{}}},
+	 "a":{"parent":"t","message":{"id":"a1","create_time":3,"author":{"role":"assistant"},"content":{"content_type":"text","parts":["Done."]},"metadata":{}}}}}`
+	th, err := parseThread("id", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(th.Messages) != 2 {
+		t.Fatalf("messages = %+v", th.Messages)
+	}
+	if got := th.Messages[1].Images; !reflect.DeepEqual(got, []Image{{FileID: "file_gen", W: 1024, H: 1024}}) {
+		t.Errorf("images = %+v", got)
+	}
+}
+
+func TestSendStoppedDuringUpload(t *testing.T) {
+	defer func(d time.Duration) { uploadWait = d }(uploadWait)
+	uploadWait = 20 * time.Second
+	f := newFakePage(t)
+	f.noUpload = true
+	e := f.engine()
+	res := make(chan error, 1)
+	go func() {
+		_, err := e.Send("hi", []string{note(t)})
+		res <- err
+	}()
+	time.Sleep(600 * time.Millisecond)
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-res:
+		if err != ErrStopped {
+			t.Errorf("error = %v, want ErrStopped", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Send did not end after Stop")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.inserted) != 0 {
+		t.Errorf("text was typed after Stop: %v", f.inserted)
+	}
+	if f.tiles != 0 || f.composer != "" {
+		t.Errorf("composer not cleared: tiles %d, text %q", f.tiles, f.composer)
+	}
+	if _, err := e.Send("again", nil); err == ErrBusy {
+		t.Error("the page stayed locked")
+	}
+}
+
+func TestFailedSubmitClearsComposer(t *testing.T) {
+	f := newFakePage(t)
+	f.uploadFail = 500
+	e := f.engine()
+	if _, err := e.Send("hi", []string{note(t)}); err == nil {
+		t.Fatal("no error")
+	}
+	f.mu.Lock()
+	if f.tiles != 0 || f.removed != 1 {
+		t.Errorf("tiles %d, removed %d", f.tiles, f.removed)
+	}
+	f.mu.Unlock()
+}
+
+func TestSendClearsLeftoversBeforeAttaching(t *testing.T) {
+	f := newFakePage(t)
+	f.tiles = 2
+	f.composer = "old text"
+	e := f.engine()
+	if _, err := e.Send("new", []string{note(t)}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.removed != 2 || f.tiles != 1 || f.composer != "" {
+		t.Errorf("removed %d, tiles %d, text %q", f.removed, f.tiles, f.composer)
+	}
+}
+
+func TestUploadReadyWithoutUploadRequest(t *testing.T) {
+	defer func(d time.Duration) { uploadQuiet = d }(uploadQuiet)
+	uploadQuiet = 400 * time.Millisecond
+	f := newFakePage(t)
+	f.skipUpload = true
+	e := f.engine()
+	if _, err := e.Send("hi", []string{note(t)}); err != nil {
+		t.Fatalf("a file type with no upload request never became ready: %v", err)
+	}
+}

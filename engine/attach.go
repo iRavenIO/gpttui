@@ -17,6 +17,14 @@ const maxUpload = 512 << 20
 // uploadWait is how long the page may take to finish the uploads.
 var uploadWait = 2 * time.Minute
 
+// uploadQuiet is how long no upload may start or end, with every file shown
+// and Send enabled, before the files count as ready even if the page made
+// fewer upload requests than files (some file types skip that request).
+var uploadQuiet = 3 * time.Second
+
+// clearWait is how long clearAttached may take to take the files off.
+var clearWait = 5 * time.Second
+
 // checkFiles makes the paths absolute and refuses a file that is missing,
 // not a regular file or too big, before anything is touched.
 func checkFiles(files []string) ([]string, error) {
@@ -73,7 +81,7 @@ type uploadState struct {
 // attach puts the files on the composer through the any-file input (the
 // one with an empty accept), like a person choosing them, and waits until
 // the page shows every file and no upload is running.
-func (e *Engine) attach(paths []string) error {
+func (e *Engine) attach(paths []string, stopped <-chan struct{}) error {
 	if _, err := e.c.eval(uploadHookJS, 5*time.Second); err != nil {
 		return err
 	}
@@ -92,7 +100,11 @@ func (e *Engine) attach(paths []string) error {
 		names[i] = filepath.Base(p)
 	}
 	deadline := time.Now().Add(uploadWait)
+	lastStarted, lastDone, lastChange := -1, -1, time.Now()
 	for {
+		if stoppedNow(stopped) {
+			return ErrStopped
+		}
 		raw, err := e.c.eval(uploadStateJS(names), 5*time.Second)
 		if err != nil {
 			return err
@@ -107,13 +119,74 @@ func (e *Engine) attach(paths []string) error {
 			return errors.New("ChatGPT's file upload limit is reached for now")
 		case s.Fail != 0:
 			return fmt.Errorf("ChatGPT refused the upload (HTTP %d)", s.Fail)
-		case s.Names && s.Send && s.Done >= len(paths) && s.Done >= s.Started:
-			return nil
+		}
+		if s.Started != lastStarted || s.Done != lastDone {
+			lastStarted, lastDone, lastChange = s.Started, s.Done, time.Now()
+		}
+		if s.Names && s.Send && s.Done >= s.Started {
+			if s.Done >= len(paths) || time.Since(lastChange) >= uploadQuiet {
+				return nil
+			}
 		}
 		if time.Now().After(deadline) {
 			return errors.New("the upload did not finish in 2 minutes")
 		}
-		time.Sleep(300 * time.Millisecond)
+		select {
+		case <-stopped:
+			return ErrStopped
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+// composerDirty says whether the composer holds text or file tiles.
+func (e *Engine) composerDirty() (bool, error) {
+	raw, err := e.c.eval(composerStateJS, 5*time.Second)
+	if err != nil {
+		return false, err
+	}
+	var js string
+	var s struct{ Tiles, Text int }
+	if json.Unmarshal(raw, &js) != nil || json.Unmarshal([]byte(js), &s) != nil {
+		return false, errors.New("could not read the ChatGPT message box")
+	}
+	return s.Tiles > 0 || s.Text > 0, nil
+}
+
+// clearAttached takes every file off the composer and empties its text,
+// then checks that both are gone.
+func (e *Engine) clearAttached() error {
+	for deadline := time.Now().Add(clearWait); ; {
+		raw, err := e.c.eval(removeFilesJS, 5*time.Second)
+		if err != nil {
+			return err
+		}
+		if string(raw) == "0" {
+			break
+		}
+		if time.Now().After(deadline) {
+			return errors.New("could not take the files off the ChatGPT message box")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := e.clearComposer(); err != nil {
+		return err
+	}
+	for i := 0; ; i++ {
+		dirty, err := e.composerDirty()
+		if err != nil {
+			return err
+		}
+		if !dirty {
+			return nil
+		}
+		if i >= 5 {
+			return errors.New("could not empty the ChatGPT message box")
+		}
+		time.Sleep(200 * time.Millisecond)
+		if err := e.clearComposer(); err != nil {
+			return err
+		}
 	}
 }
 

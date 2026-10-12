@@ -47,6 +47,9 @@ type fakePage struct {
 	attachedTo int      // the node they went to
 	uploadFail int      // the HTTP status an upload fails with
 	noUpload   bool     // the upload never finishes
+	skipUpload bool     // the page makes no upload request at all
+	tiles      int      // file tiles on the composer
+	removed    int      // tiles taken off
 	inserted   []string // text given to Input.insertText
 }
 
@@ -174,6 +177,7 @@ func (f *fakePage) dom(method string, params json.RawMessage) map[string]any {
 		}
 		json.Unmarshal(params, &p)
 		f.attached, f.attachedTo = p.Files, p.NodeID
+		f.tiles += len(p.Files)
 	case "Input.insertText":
 		var p struct{ Text string }
 		json.Unmarshal(params, &p)
@@ -191,6 +195,9 @@ func (f *fakePage) uploadState() string {
 	s := map[string]any{"started": n, "done": n, "fail": f.uploadFail, "names": n > 0, "send": true}
 	if f.noUpload {
 		s["done"] = 0
+	}
+	if f.skipUpload {
+		s["started"], s["done"] = 0, 0
 	}
 	return jsonString(s)
 }
@@ -234,6 +241,17 @@ func (f *fakePage) eval(expr string) (any, bool) {
 		f.composer = ""
 		f.mu.Unlock()
 		return true, true
+	case expr == composerStateJS:
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return jsonString(map[string]any{"tiles": f.tiles, "text": len(f.composer)}), true
+	case expr == removeFilesJS:
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		n := f.tiles
+		f.tiles = 0
+		f.removed += n
+		return n, true
 	case expr == composerTextJS:
 		f.mu.Lock()
 		defer f.mu.Unlock()

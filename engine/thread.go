@@ -150,6 +150,14 @@ func parseThread(id, body string) (Thread, error) {
 					pending = addImage(pending, Image{FileID: fid, W: int(x.Width), H: int(x.Height)})
 				}
 			}
+			for _, p := range m.Content.Parts {
+				if im, ok := partImage(p); ok {
+					if pendingMsg == nil {
+						pendingMsg = m
+					}
+					pending = addImage(pending, im)
+				}
+			}
 			continue
 		}
 		if (m.Content.Type != "text" && m.Content.Type != "multimodal_text") || (role != "user" && role != "assistant") {

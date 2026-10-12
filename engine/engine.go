@@ -65,6 +65,8 @@ var (
 	ErrNotSignedIn = errors.New("Not signed in to ChatGPT. Run: gpttui login")
 	ErrCloudflare  = errors.New("ChatGPT is showing a Cloudflare check. Run: gpttui login to open a window and pass it")
 	ErrBusy        = errors.New("ChatGPT is still answering: wait for it, or stop it")
+	// ErrStopped is Stop pressed before the message was sent.
+	ErrStopped = errors.New("Stopped before sending")
 	// ErrRateLimited is ChatGPT's HTTP 429 to a backend call.
 	ErrRateLimited = errors.New("ChatGPT is limiting requests: wait a minute and try again")
 )
@@ -669,7 +671,7 @@ func (e *Engine) Send(text string, files []string) (<-chan Event, error) {
 		e.mu.Unlock()
 		e.page.Unlock()
 	}
-	if err := e.submit(text, paths); err != nil {
+	if err := e.submit(text, paths, st.stopped); err != nil {
 		release()
 		return nil, err
 	}
@@ -689,11 +691,40 @@ func (e *Engine) Send(text string, files []string) (<-chan Event, error) {
 	return out, nil
 }
 
-func (e *Engine) submit(text string, files []string) error {
+// stoppedNow says whether Stop was pressed.
+func stoppedNow(stopped <-chan struct{}) bool {
+	select {
+	case <-stopped:
+		return true
+	default:
+		return false
+	}
+}
+
+// submit puts the files and the text on the composer and clicks Send. When
+// it fails or is stopped after touching the composer, it empties it again,
+// so a retry does not attach twice or send old text.
+func (e *Engine) submit(text string, files []string, stopped <-chan struct{}) (err error) {
+	touched := false
+	defer func() {
+		if err != nil && touched {
+			e.clearAttached()
+		}
+	}()
 	if len(files) > 0 {
-		if err := e.attach(files); err != nil {
+		// Leftovers of an earlier try would go out with this message.
+		if dirty, err := e.composerDirty(); err == nil && dirty {
+			if err := e.clearAttached(); err != nil {
+				return err
+			}
+		}
+		touched = true
+		if err := e.attach(files, stopped); err != nil {
 			return err
 		}
+	}
+	if stoppedNow(stopped) {
+		return ErrStopped
 	}
 	raw, err := e.c.eval(focusJS, 5*time.Second)
 	if err != nil {
@@ -703,12 +734,16 @@ func (e *Engine) submit(text string, files []string) error {
 		return errors.New("could not find the ChatGPT message box")
 	}
 	if text != "" {
+		touched = true
 		if _, err := e.c.call("Input.insertText", map[string]any{"text": text}, 10*time.Second); err != nil {
 			return err
 		}
 	}
 	// The Send button enables a moment after the text lands.
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		if stoppedNow(stopped) {
+			return ErrStopped
+		}
 		raw, err := e.c.eval(clickSendJS, 5*time.Second)
 		if err != nil {
 			return err

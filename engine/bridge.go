@@ -51,8 +51,9 @@ window.__gpt={
     const j=await (await api('/backend-api/files/download/'+id)).json();
     if(!j||typeof j.download_url!=='string')throw new Error('ChatGPT gave no address for the image');
     const u=new URL(j.download_url,location.href);
-    if(u.origin!==location.origin)throw new Error('refused image address');
-    const r=await fetch(u,{credentials:'include'});
+    const same=u.origin===location.origin;
+    if(!same&&!(u.protocol==='https:'&&u.hostname.endsWith('.oaiusercontent.com')))throw new Error('refused image address');
+    const r=await fetch(u,{credentials:same?'include':'omit'});
     if(!r.ok)throw new Error('ChatGPT answered HTTP '+r.status+' for the image');
     const b=new Uint8Array(await r.arrayBuffer());let s='';
     for(let i=0;i<b.length;i+=32768)s+=String.fromCharCode.apply(null,b.subarray(i,i+32768));
@@ -72,6 +73,13 @@ const readyJS = `JSON.stringify({rs:document.readyState,host:location.host,cf:/j
 
 // focusJS puts the cursor in the composer.
 const focusJS = `(()=>{const e=document.querySelector('#prompt-textarea')||document.querySelector('form [contenteditable="true"]')||document.querySelector('[contenteditable="true"]');if(!e)return false;e.focus();return true})()`
+
+// composerStateJS counts the file tiles on the composer and its text.
+const composerStateJS = `(()=>{const c=` + composerJS + `;const f=document.querySelector('form');return JSON.stringify({tiles:f?f.querySelectorAll('[aria-label^="Remove "]').length:0,text:c?c.innerText.trim().length:0})})()`
+
+// removeFilesJS clicks every "Remove NAME" button of the composer and
+// answers how many it clicked.
+const removeFilesJS = `(()=>{const f=document.querySelector('form');if(!f)return 0;const l=[...f.querySelectorAll('[aria-label^="Remove "]')];l.forEach(b=>b.click());return l.length})()`
 
 // clickSendJS clicks the Send button once it is enabled.
 const clickSendJS = `(()=>{const b=document.querySelector('button[aria-label="Send"]')||document.querySelector('[data-testid="send-button"]')||document.querySelector('form button[type=submit]');if(!b||b.disabled)return false;b.click();return true})()`
