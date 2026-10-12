@@ -68,9 +68,12 @@ const uploadResetJS = `(()=>{const g=window.__gu;if(!g)return false;g.started=0;
 // uploadStateJS reports the uploads and whether every file is on the
 // composer (its name in the form, or for a picture, which shows only a
 // thumbnail, its "Remove NAME" button) and the Send button is enabled.
+// ChatGPT may rename a file when it finishes the upload ("Pasted text.txt"
+// becomes "Pasted text(20261012-151619).txt"), so a name matches with or
+// without a "(...)" tag before the extension.
 func uploadStateJS(names []string) string {
 	q, _ := json.Marshal(names)
-	return `(()=>{const g=window.__gu||{started:0,done:0,fail:0};const f=document.querySelector('form');const t=f?f.textContent:'';const b=document.querySelector('button[aria-label="Send"]')||document.querySelector('[data-testid="send-button"]')||document.querySelector('form button[type=submit]');return JSON.stringify({started:g.started,done:g.done,fail:g.fail,names:` + string(q) + `.every(n=>t.includes(n)||(f&&[...f.querySelectorAll('[aria-label]')].some(x=>x.getAttribute('aria-label')==='Remove '+n))),send:!!(b&&!b.disabled)})})()`
+	return `(()=>{const g=window.__gu||{started:0,done:0,fail:0};const f=document.querySelector('form');const t=f?f.textContent:'';const b=document.querySelector('button[aria-label="Send"]')||document.querySelector('[data-testid="send-button"]')||document.querySelector('form button[type=submit]');return JSON.stringify({started:g.started,done:g.done,fail:g.fail,names:` + string(q) + `.every(n=>{const i=n.lastIndexOf('.');const st=i>0?n.slice(0,i):n,ex=i>0?n.slice(i):'';const re=new RegExp(st.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(\\([^)]*\\))?'+ex.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));return re.test(t)||(f&&[...f.querySelectorAll('[aria-label]')].some(x=>{const a=x.getAttribute('aria-label')||'';return a.startsWith('Remove ')&&re.test(a)}))}),send:!!(b&&!b.disabled)})})()`
 }
 
 type uploadState struct {
