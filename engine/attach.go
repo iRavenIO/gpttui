@@ -57,11 +57,12 @@ const uploadHookJS = `(()=>{if(window.__gu)return;const g=window.__gu={started:0
 // uploadResetJS zeroes the counters before a set of files is attached.
 const uploadResetJS = `(()=>{const g=window.__gu;if(!g)return false;g.started=0;g.done=0;g.fail=0;return true})()`
 
-// uploadStateJS reports the uploads and whether every file name is in the
-// composer's form and the Send button is enabled.
+// uploadStateJS reports the uploads and whether every file is on the
+// composer (its name in the form, or for a picture, which shows only a
+// thumbnail, its "Remove NAME" button) and the Send button is enabled.
 func uploadStateJS(names []string) string {
 	q, _ := json.Marshal(names)
-	return `(()=>{const g=window.__gu||{started:0,done:0,fail:0};const f=document.querySelector('form');const t=f?f.textContent:'';const b=document.querySelector('button[aria-label="Send"]')||document.querySelector('[data-testid="send-button"]')||document.querySelector('form button[type=submit]');return JSON.stringify({started:g.started,done:g.done,fail:g.fail,names:` + string(q) + `.every(n=>t.includes(n)),send:!!(b&&!b.disabled)})})()`
+	return `(()=>{const g=window.__gu||{started:0,done:0,fail:0};const f=document.querySelector('form');const t=f?f.textContent:'';const b=document.querySelector('button[aria-label="Send"]')||document.querySelector('[data-testid="send-button"]')||document.querySelector('form button[type=submit]');return JSON.stringify({started:g.started,done:g.done,fail:g.fail,names:` + string(q) + `.every(n=>t.includes(n)||(f&&[...f.querySelectorAll('[aria-label]')].some(x=>x.getAttribute('aria-label')==='Remove '+n))),send:!!(b&&!b.disabled)})})()`
 }
 
 type uploadState struct {
