@@ -49,6 +49,13 @@ type attachState struct {
 	// they never touch the real clipboard.
 	run  func(name string, args ...string) ([]byte, error)
 	goos string
+	// clipBusy is a clipboard read in progress (ctrl+v again waits)
+	clipBusy bool
+}
+
+// clipMsg is what the clipboard held: a saved image, or text.
+type clipMsg struct {
+	path, text string
 }
 
 func runProgram(name string, args ...string) ([]byte, error) {
@@ -177,8 +184,20 @@ func (m *window) takeForSend() ([]string, []Attachment) {
 
 // restoreSend puts the chips of a refused send back, before any added since.
 func (m *window) restoreSend() {
-	m.att.pending = append(m.att.sending, m.att.pending...)
-	m.att.sending = nil
+	back := append([]attachment{}, m.att.sending...)
+	for _, a := range m.att.pending {
+		dup := false
+		for _, b := range back {
+			if b.path == a.path {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			back = append(back, a)
+		}
+	}
+	m.att.pending, m.att.sending = back, nil
 }
 
 // sendDone deletes the temporary files of the send that finished.
@@ -220,6 +239,12 @@ func (m *window) attachKey(k tea.KeyMsg) (tea.Cmd, bool) {
 // composer (ok false: the composer takes it as typed).
 func (m *window) pasted(text string) (tea.Cmd, bool) {
 	if paths := droppedPaths(text); len(paths) > 0 {
+		for _, p := range paths {
+			if sensitivePath(p) {
+				m.ta.InsertString(text)
+				return m.say("Pasted as text; use :attach to send that file", false), true
+			}
+		}
 		return m.attachFiles(paths), true
 	}
 	limit := m.opts.PasteAsFile
@@ -237,8 +262,11 @@ func (m *window) pasteAsFile(text string) tea.Cmd {
 	if err != nil {
 		return m.say("Could not save the paste as a file: "+err.Error(), true)
 	}
-	if _, why := m.addFile(path, true); why != "" {
+	added, why := m.addFile(path, true)
+	if !added {
 		os.Remove(path)
+	}
+	if why != "" {
 		return m.say(why, true)
 	}
 	return m.say(fmt.Sprintf("Pasted %s characters as a file", thousands(utf8.RuneCountInString(text))), false)
@@ -332,24 +360,91 @@ func existingFile(s string) (string, bool) {
 	return s, true
 }
 
+// sensitivePath says a pasted path is not attached by itself: a dotfile or
+// a file in a hidden folder (which covers ~/.ssh, ~/.gnupg, ~/.config,
+// ~/.aws, ~/.kube), or a key by its name.
+func sensitivePath(p string) bool {
+	for _, q := range []string{p, evalPath(p)} {
+		if strings.HasSuffix(q, ".pem") || strings.HasSuffix(q, ".key") || strings.HasPrefix(filepath.Base(q), "id_") {
+			return true
+		}
+		for _, part := range strings.Split(filepath.ToSlash(q), "/") {
+			if strings.HasPrefix(part, ".") && part != "." && part != ".." {
+				return true
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, d := range []string{".ssh", ".gnupg", ".config", ".aws", ".kube"} {
+			dir := filepath.Join(home, d) + string(filepath.Separator)
+			if strings.HasPrefix(p, dir) || strings.HasPrefix(evalPath(p), dir) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func evalPath(p string) string {
+	if q, err := filepath.EvalSymlinks(p); err == nil {
+		return q
+	}
+	return p
+}
+
+// sweepPaste deletes the paste files an earlier run left (a kill): only
+// names starting "Pasted ", only older than a day.
+func (m *window) sweepPaste() {
+	entries, err := os.ReadDir(m.pasteDir())
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "Pasted ") || !e.Type().IsRegular() {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+			os.Remove(filepath.Join(m.pasteDir(), e.Name()))
+		}
+	}
+}
+
 // --- the clipboard -----------------------------------------------------------------
 
+// pasteClipboard reads the clipboard away from the window (the programs
+// can be slow); clipPasted takes the result.
 func (m *window) pasteClipboard() tea.Cmd {
-	if path, ok := m.clipboardImage(); ok {
-		if _, why := m.addFile(path, true); why != "" {
-			os.Remove(path)
+	if m.att.clipBusy {
+		return nil
+	}
+	m.att.clipBusy = true
+	return func() tea.Msg {
+		if path, ok := m.clipboardImage(); ok {
+			return clipMsg{path: path}
+		}
+		return clipMsg{text: m.clipboardText()}
+	}
+}
+
+func (m *window) clipPasted(msg clipMsg) tea.Cmd {
+	m.att.clipBusy = false
+	if msg.path != "" {
+		added, why := m.addFile(msg.path, true)
+		if !added {
+			os.Remove(msg.path)
+		}
+		if why != "" {
 			return m.say(why, true)
 		}
 		return m.say("Attached the image from the clipboard", false)
 	}
-	text := m.clipboardText()
-	if text == "" {
+	if msg.text == "" {
 		return m.say("The clipboard has no image and no text", false)
 	}
-	if cmd, ok := m.pasted(text); ok {
+	if cmd, ok := m.pasted(msg.text); ok {
 		return cmd
 	}
-	m.ta.InsertString(text)
+	m.ta.InsertString(msg.text)
 	return nil
 }
 

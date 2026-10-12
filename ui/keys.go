@@ -265,6 +265,7 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 
 func (m *window) quit() tea.Cmd {
 	m.stopSpeaking()
+	m.pics.cleanup() // while the alternate screen is still on
 	return tea.Quit
 }
 

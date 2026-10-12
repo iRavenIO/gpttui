@@ -501,17 +501,92 @@ func TestImagesOffDrawsOnlyTheLineAndFetchesNothing(t *testing.T) {
 	}
 }
 
-func TestFailedChartFallsBackToTheLine(t *testing.T) {
+func TestFailedChartIsTriedAgainThenFallsBackToTheLine(t *testing.T) {
 	c := newChart(t, protoKitty, "")
+	clock := time.Now()
+	c.m.now = func() time.Time { return clock }
 	c.b.err = errors.New("no such file")
 	c.m.View()
+	c.settle()
+	if c.b.fetched() != 1 || c.m.status != "" {
+		t.Fatalf("first failure is quiet: %d %q", c.b.fetched(), c.m.status)
+	}
+	c.settle()
+	if c.b.fetched() != 1 {
+		t.Fatal("no new try before the delay")
+	}
+	clock = clock.Add(6 * time.Second)
+	c.settle()
+	if c.b.fetched() != 2 || c.m.status != "" {
+		t.Fatalf("second try: %d %q", c.b.fetched(), c.m.status)
+	}
+	clock = clock.Add(6 * time.Second)
+	c.settle()
+	if c.b.fetched() != 3 || !strings.Contains(c.m.status, "Could not load") {
+		t.Fatalf("last failure shows a line: %d %q", c.b.fetched(), c.m.status)
+	}
+	clock = clock.Add(time.Minute)
 	c.settle()
 	view := c.m.View()
 	if !strings.Contains(view, "Chart · 790×489 · o opens it") || strings.Contains(view, "a=p,") {
 		t.Fatalf("view:\n%s", view)
 	}
+	if c.b.fetched() != 3 {
+		t.Fatal("after the last failure it is not asked for again")
+	}
+}
+
+func TestStreamedAnswerPicturesWaitForTheEnd(t *testing.T) {
+	c := newChart(t, protoKitty, "")
+	c.m.busy = pageStreaming
+	c.m.sentAt = 0
+	c.m.View()
+	c.settle()
+	if c.b.fetched() != 0 {
+		t.Fatalf("fetched %d while streaming", c.b.fetched())
+	}
+	c.m.busy = pageIdle
+	c.settle()
 	if c.b.fetched() != 1 {
-		t.Fatal("a failed picture is not asked for again")
+		t.Fatalf("fetched %d after the answer", c.b.fetched())
+	}
+}
+
+func TestMarksDifferWhenContentDiffers(t *testing.T) {
+	p := &pictures{}
+	last := uint32(0)
+	for h := uint32(0); h < 3000; h++ {
+		m := p.markOf("k", h*markSpace) // every value maps to the same slot
+		if m == last {
+			t.Fatalf("mark repeated at %d", h)
+		}
+		last = m
+	}
+	if p.markOf("k", 2999*markSpace) != last {
+		t.Fatal("same content, same mark")
+	}
+}
+
+func TestTooSmallWindowDeletesKittyPictures(t *testing.T) {
+	c := newChart(t, protoKitty, "")
+	c.m.View()
+	c.settle()
+	c.m.View()
+	c.m.w, c.m.h = 30, 8
+	if !strings.Contains(c.m.View(), "a=d,d=a") {
+		t.Fatal("a window too small for pictures must delete them")
+	}
+}
+
+func TestKittyCleanupFreesOnlyOwnPictures(t *testing.T) {
+	out := &bytes.Buffer{}
+	p := &pictures{proto: protoKitty, out: out}
+	p.kittyID("a")
+	p.kittyID("b")
+	p.cleanup()
+	s := out.String()
+	if !strings.Contains(s, "a=d,d=I,i=1000,") || !strings.Contains(s, "a=d,d=I,i=1001,") || strings.Contains(s, "d=A") {
+		t.Fatalf("%q", s)
 	}
 }
 
@@ -531,11 +606,11 @@ func TestOpenImage(t *testing.T) {
 	if c.b.fetched() != 1 || len(c.sys.started) != 2 {
 		t.Fatalf("fetched %d, started %d", c.b.fetched(), len(c.sys.started))
 	}
-	drive(c.m, c.m.execute("open-image 2"))
+	drive(c.m, c.m.execute("image 2"))
 	if !c.m.bad || !strings.Contains(c.m.status, "no picture 2") {
 		t.Fatalf("status %q", c.m.status)
 	}
-	drive(c.m, c.m.execute("open-image 1"))
+	drive(c.m, c.m.execute("image 1"))
 	if len(c.sys.started) != 3 {
 		t.Fatalf("started %d", len(c.sys.started))
 	}

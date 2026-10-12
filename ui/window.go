@@ -132,12 +132,13 @@ type window struct {
 	ask *confirm
 
 	// code blocks and pictures (see codebox.go and images.go)
-	walk    walkState
-	copied  copiedState
-	pics    *pictures
-	imgs    map[string]*imgState
-	place   []placement
-	imgBusy bool // a picture is being fetched
+	walk       walkState
+	copied     copiedState
+	pics       *pictures
+	imgs       map[string]*imgState
+	place      []placement
+	imgBusy    bool // a picture is being fetched
+	retryArmed bool // a timer waits to fetch a failed picture again
 
 	lastShare    string // the share id of the last link made here
 	dictStarting bool
@@ -435,6 +436,8 @@ func (m *window) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
 		return m, nil
+	case clipMsg:
+		return m, m.clipPasted(msg)
 	case tea.KeyMsg:
 		return m, m.key(msg)
 	case tea.MouseMsg:

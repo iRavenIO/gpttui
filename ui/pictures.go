@@ -52,7 +52,6 @@ const (
 const (
 	maxImageRows   = 20
 	kittyDeleteAll = "\x1b_Ga=d,d=a,q=2\x1b\\"
-	kittyFreeAll   = "\x1b_Ga=d,d=A,q=2\x1b\\"
 	kittyChunk     = 4096
 )
 
@@ -73,7 +72,24 @@ type pictures struct {
 	ids   map[string]int    // file id -> kitty image number
 	used  bool              // a kitty picture was placed
 	hist  []rowSet          // sixel: the rows of the last frames' pictures
+	marks map[string]markState
+	// busy is the sixel pictures being encoded; notify wakes the window
+	// when one is ready (nil: encode on the spot)
+	busy   map[string]bool
+	notify func(msg any)
 }
+
+// markState is the last marker given to a line of the frame, and what it
+// was made from.
+type markState struct {
+	h    uint32
+	mark uint32
+}
+
+const markSpace = 9973
+
+// sixelMsg tells the window a Sixel picture is ready to be drawn.
+type sixelMsg struct{}
 
 type rowSet struct {
 	sig  string
@@ -176,7 +192,24 @@ func probeTerminal() (kitty, sixel bool) {
 			return k, s
 		}
 	}
+	// a late answer must not reach the window as keys
+	drainInput(in, 150*time.Millisecond)
 	return parseProbeEnd(reply)
+}
+
+// drainInput reads and drops what the terminal sends for d.
+func drainInput(fd int, d time.Duration) {
+	deadline := time.Now().Add(d)
+	buf := make([]byte, 256)
+	for time.Now().Before(deadline) {
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		if n, err := unix.Poll(fds, int(time.Until(deadline).Milliseconds())+1); n <= 0 || err != nil {
+			return
+		}
+		if n, err := unix.Read(fd, buf); n <= 0 || err != nil {
+			return
+		}
+	}
 }
 
 // parseProbe reads the terminal's answers: done is true once DA1's has
@@ -262,11 +295,54 @@ func (p *pictures) transmit(fileID string, data []byte) error {
 	return err
 }
 
-// cleanup frees the pictures in the terminal.
+// cleanup frees gpttui's own pictures in the terminal, by number, so the
+// user's other pictures stay. It must run while the alternate screen is
+// still on.
 func (p *pictures) cleanup() {
-	if p.proto == protoKitty && p.used && p.out != nil {
-		io.WriteString(p.out, kittyFreeAll)
+	if p == nil || p.proto != protoKitty || p.out == nil {
+		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var b strings.Builder
+	for _, id := range p.ids {
+		fmt.Fprintf(&b, "\x1b_Ga=d,d=I,i=%d,q=2\x1b\\", id)
+	}
+	if b.Len() > 0 {
+		io.WriteString(p.out, b.String())
+	}
+	p.used = false
+}
+
+// mark is a number from 1 to markSpace for line key, made of rows and
+// extra. When what it is made of changed since the last frame, the number
+// differs from the last one, so the line is always sent again.
+func (p *pictures) mark(key string, rows []string, extra string) uint32 {
+	h := fnv.New32a()
+	for _, l := range rows {
+		h.Write([]byte(l))
+		h.Write([]byte{0})
+	}
+	h.Write([]byte(extra))
+	return p.markOf(key, h.Sum32())
+}
+
+func (p *pictures) markOf(key string, h uint32) uint32 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.marks == nil {
+		p.marks = map[string]markState{}
+	}
+	st, ok := p.marks[key]
+	if ok && st.h == h {
+		return st.mark
+	}
+	mk := h%markSpace + 1
+	if ok && mk == st.mark {
+		mk = mk%markSpace + 1
+	}
+	p.marks[key] = markState{h, mk}
+	return mk
 }
 
 func hash32(parts ...string) uint32 {
@@ -301,7 +377,7 @@ func (p *pictures) overlayKitty(frame string, pics []placement) string {
 	if len(pics) > 0 {
 		p.used = true
 	}
-	lines[0] += fmt.Sprintf("\x1b7\x1b[%dC%s\x1b8", hash32(sig.String())%97+1, kittyDeleteAll)
+	lines[0] += fmt.Sprintf("\x1b7\x1b[%dC%s\x1b8", p.markOf("first", hash32(sig.String())), kittyDeleteAll)
 	first := hash32(lines[0], sig.String())
 	for _, pic := range pics {
 		last := pic.y + pic.rows - 1
@@ -313,7 +389,7 @@ func (p *pictures) overlayKitty(frame string, pics []placement) string {
 			size = fmt.Sprintf("r=%d", pic.rows)
 		}
 		place := fmt.Sprintf("\x1b_Ga=p,i=%d,p=1,%s,C=1,q=2\x1b\\", p.kittyID(pic.id), size)
-		mark := lineMark(lines[pic.y:last+1], fmt.Sprint(first))
+		mark := p.mark("pic"+pic.id, lines[pic.y:last+1], fmt.Sprint(first))
 		lines[last] += fmt.Sprintf("\x1b7\x1b[%d;%dH%s\x1b[%dC\x1b8", pic.y+1, pic.x+1, place, mark)
 	}
 	return strings.Join(lines, "\n")
@@ -322,7 +398,8 @@ func (p *pictures) overlayKitty(frame string, pics []placement) string {
 // --- sixel -----------------------------------------------------------------------
 
 // sixelOf is the picture file as Sixel, cols x rows cells at most, its
-// shape kept.
+// shape kept. A picture not encoded yet is encoded away from the frame
+// (the window is woken when it is done) and drawn then.
 func (p *pictures) sixelOf(path string, cols, rows int) string {
 	pw, ph := cols*p.cellW, rows*p.cellH
 	key := fmt.Sprintf("%s@%dx%d", path, pw, ph)
@@ -331,21 +408,43 @@ func (p *pictures) sixelOf(path string, cols, rows int) string {
 		p.mu.Unlock()
 		return s
 	}
+	if p.busy[key] {
+		p.mu.Unlock()
+		return ""
+	}
+	if p.busy == nil {
+		p.busy = map[string]bool{}
+	}
+	notify := p.notify
+	if notify != nil {
+		p.busy[key] = true
+	}
 	p.mu.Unlock()
-	s := ""
-	if f, err := os.Open(path); err == nil {
-		if img, _, err := image.Decode(f); err == nil {
-			s = encodeSixel(img, pw, ph)
+	work := func() string {
+		s := ""
+		if f, err := os.Open(path); err == nil {
+			if img, _, err := image.Decode(f); err == nil {
+				s = encodeSixel(img, pw, ph)
+			}
+			f.Close()
 		}
-		f.Close()
+		p.mu.Lock()
+		if p.sixel == nil || len(p.sixel) > 24 {
+			p.sixel = map[string]string{}
+		}
+		p.sixel[key] = s
+		delete(p.busy, key)
+		p.mu.Unlock()
+		return s
 	}
-	p.mu.Lock()
-	if p.sixel == nil || len(p.sixel) > 24 {
-		p.sixel = map[string]string{}
+	if notify == nil {
+		return work()
 	}
-	p.sixel[key] = s
-	p.mu.Unlock()
-	return s
+	go func() {
+		work()
+		notify(sixelMsg{})
+	}()
+	return ""
 }
 
 // encodeSixel fits img into pw x ph pixels, its shape kept.
@@ -425,27 +524,16 @@ func (p *pictures) overlaySixel(frame string, pics []placement) string {
 		if data == "" || pic.y < 0 || last >= len(lines) {
 			continue
 		}
-		mark := lineMark(lines[pic.y:last+1], history)
+		mark := p.mark("pic"+pic.id, lines[pic.y:last+1], history)
 		lines[last] += fmt.Sprintf("\x1b7\x1b[%d;%dH%s\x1b[%dC\x1b8", pic.y+1, pic.x+1, data, mark)
 		drawn[last] = true
 	}
 	for r := range touched {
 		if r >= 0 && r < len(lines) && !drawn[r] {
-			lines[r] += fmt.Sprintf("\x1b7\x1b[%dC\x1b8", hash32(history, fmt.Sprint(r))%97+1)
+			lines[r] += fmt.Sprintf("\x1b7\x1b[%dC\x1b8", p.markOf(fmt.Sprint("row", r), hash32(history, fmt.Sprint(r))))
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-// lineMark is a number from 1 to 97 made of the rows and extra.
-func lineMark(rows []string, extra string) uint32 {
-	h := fnv.New32a()
-	for _, l := range rows {
-		h.Write([]byte(l))
-		h.Write([]byte{0})
-	}
-	h.Write([]byte(extra))
-	return h.Sum32()%97 + 1
 }
 
 // toPNG returns the picture as PNG bytes (it is one already, mostly).

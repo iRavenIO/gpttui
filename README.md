@@ -45,7 +45,7 @@ key, `q` quits.
 `]` and `[` walk the code blocks of the chat (they select the block's
 message and scroll to it); `y` or Enter copies the block you walked to, Esc
 leaves. `o` opens the selected answer's chart in the system viewer
-(`xdg-open`, `open` on macOS), `:open-image N` another one.
+(`xdg-open`, `open` on macOS), `:image N` another one.
 
 Under the selected answer a row shows what you can do with it: `y` Copy,
 `S` Share, `r` Read aloud and `1y` `2y` for its code blocks. The mouse can

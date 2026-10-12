@@ -18,6 +18,7 @@ const (
 	actCopy
 	actShare
 	actRead
+	actOpen
 	actCode // actCode+n is code block n
 )
 
@@ -49,10 +50,18 @@ func (m *window) actions(i int) []action {
 	if m.speech.state != speechIdle {
 		read = "Stop reading"
 	}
-	out := []action{
-		{actCopy, "y", "Copy"},
-		{actShare, "S", "Share"},
-		{actRead, "r", read},
+	msg := m.thread.Messages[i]
+	var out []action
+	hasText := strings.TrimSpace(cleanMarkup(msg.Text)) != ""
+	if hasText {
+		out = append(out, action{actCopy, "y", "Copy"})
+	}
+	out = append(out, action{actShare, "S", "Share"})
+	if hasText {
+		out = append(out, action{actRead, "r", read})
+	}
+	if len(msg.Images) > 0 && m.imagesOn() {
+		out = append(out, action{actOpen, "o", "Open picture"})
 	}
 	if n := len(codeBlocks(m.thread.Messages[i].Text)); n > 0 {
 		out = append(out, action{actNone, "", "Code"})
@@ -120,6 +129,8 @@ func (m *window) doAction(i, act int) tea.Cmd {
 		return m.share()
 	case act == actRead:
 		return m.readAloud()
+	case act == actOpen:
+		return m.openImage(0)
 	case act > actCode:
 		return m.copyCode(act - actCode)
 	}
