@@ -1045,5 +1045,24 @@ func (e *Engine) NewInProject(id string) error {
 		return ErrBusy
 	}
 	defer e.page.Unlock()
-	return e.routeWhere("/g/"+id+"/project", func(p string) bool { return strings.HasPrefix(p, "/g/"+id) && strings.HasSuffix(p, "/project") })
+	if err := e.routeWhere("/g/"+id+"/project", func(p string) bool { return strings.HasPrefix(p, "/g/"+id) && strings.HasSuffix(p, "/project") }); err != nil {
+		return err
+	}
+	// The address changes before the project page is drawn, and the home
+	// page's message box is still there until then: text typed into it is
+	// lost. The project page is drawn when its Sources tab is.
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(buttonPoll) {
+		raw, err := e.c.eval(projectDrawnJS, 5*time.Second)
+		if err != nil {
+			return err
+		}
+		if string(raw) == "true" {
+			time.Sleep(500 * time.Millisecond)
+			return nil
+		}
+	}
+	return errors.New("ChatGPT did not draw the project page in time")
 }
+
+// projectDrawnJS says whether a project page has drawn its tabs.
+const projectDrawnJS = `[...document.querySelectorAll('main button,main [role=tab]')].some(b=>(b.innerText||'').trim()==='Sources'&&b.getBoundingClientRect().width>0)`
