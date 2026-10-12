@@ -66,6 +66,39 @@ func TestSweepPasteRemovesOnlyOldPastedFiles(t *testing.T) {
 	}
 }
 
+func TestCommandPrefixesResolve(t *testing.T) {
+	for in, want := range map[string]string{
+		"op": "open", "ope": "open", "o": "open", "image": "image", "i": "image", "im": "image",
+		"att": "attach", "a": "attach", "det": "detach", "de": "detach", "dic": "dictate",
+		"re": "re", "rea": "read", "rel": "reload", "un": "unshare",
+	} {
+		if got := resolveCommand(in); got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPictureOnlyAnswerHasNoCopyOrRead(t *testing.T) {
+	c := newChart(t, protoKitty, "")
+	c.m.thread.Messages[1].Text = ""
+	var keysSeen []string
+	for _, a := range c.m.actions(1) {
+		keysSeen = append(keysSeen, a.key)
+	}
+	got := strings.Join(keysSeen, " ")
+	if got != "S o" {
+		t.Fatalf("actions: %q", got)
+	}
+	c.m.thread.Messages[1].Text = "words"
+	keysSeen = nil
+	for _, a := range c.m.actions(1) {
+		keysSeen = append(keysSeen, a.key)
+	}
+	if got := strings.Join(keysSeen, " "); got != "y S r o" {
+		t.Fatalf("actions: %q", got)
+	}
+}
+
 func TestRestoreSendDedupesByPath(t *testing.T) {
 	m, _ := newAttachTest(t, &fakeBackend{})
 	p := writeFile(t, t.TempDir(), "a.txt", 1)

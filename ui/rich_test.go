@@ -606,11 +606,11 @@ func TestOpenImage(t *testing.T) {
 	if c.b.fetched() != 1 || len(c.sys.started) != 2 {
 		t.Fatalf("fetched %d, started %d", c.b.fetched(), len(c.sys.started))
 	}
-	drive(c.m, c.m.execute("open-image 2"))
+	drive(c.m, c.m.execute("image 2"))
 	if !c.m.bad || !strings.Contains(c.m.status, "no picture 2") {
 		t.Fatalf("status %q", c.m.status)
 	}
-	drive(c.m, c.m.execute("open-image 1"))
+	drive(c.m, c.m.execute("image 1"))
 	if len(c.sys.started) != 3 {
 		t.Fatalf("started %d", len(c.sys.started))
 	}

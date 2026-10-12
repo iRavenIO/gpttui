@@ -749,7 +749,7 @@ func helpLines() [][2]string {
 		{"Y", "copy its last code block"},
 		{"1y .. 9y", "copy its code block N (the number shown on the box's top edge)"},
 		{"] [", "walk to the next or previous code block of the chat; y or enter copies it, esc leaves"},
-		{"o", "open the answer's chart or image in the system viewer (:open-image N for another)"},
+		{"o", "open the answer's chart or image in the system viewer (:image N for another)"},
 		{"r", "read it aloud; r again stops"},
 		{"S", "share the conversation: asks first, then copies a public link anyone can open"},
 		{"mouse", "the row under the answer: click Copy, Share, Read aloud or a code block; ⧉ Copy on a block's top edge copies that block"},

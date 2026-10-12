@@ -22,7 +22,7 @@ var commands = []struct{ name, args, help string }{
 	{"model", "[SLUG]", "use this model for new chats; alone, list them"},
 	{"voice", "[NAME]", "the voice for reading aloud; alone, show it"},
 	{"copy", "[N]", "copy the selected answer, or its code block N (also y, Ny)"},
-	{"open-image", "[N]", "open the selected answer's picture N (the first) in the viewer (also o)"},
+	{"image", "[N]", "open the selected answer's picture N (the first) in the viewer (also o)"},
 	{"read", "", "read the selected answer aloud, or stop (also r)"},
 	{"stop", "", "stop the answer being written (also s)"},
 	{"share", "", "make a public link to this conversation and copy it; asks first (also S)"},
@@ -249,12 +249,12 @@ func (m *window) execute(line string) tea.Cmd {
 			return m.say(":copy takes the number of a code block, as :copy 2", true)
 		}
 		return m.copyCode(n)
-	case "open-image":
+	case "image":
 		n := 1
 		if len(p.args) > 0 {
 			var err error
 			if n, err = strconv.Atoi(p.args[0]); err != nil || n < 1 {
-				return m.say(":open-image takes the number of a picture, as :open-image 2", true)
+				return m.say(":image takes the number of a picture, as :image 2", true)
 			}
 		}
 		return m.openImage(n - 1)

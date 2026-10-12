@@ -608,7 +608,7 @@ attaches from the command line.
   20 rows), with the kitty graphics protocol (kitty, Ghostty, WezTerm) or
   Sixel (foot, WezTerm, iTerm2), found by asking the terminal, as msgtui
   does. Elsewhere a framed line `Chart · 790×489 · o opens it` stands in.
-  `o` on a message opens its image in the system viewer (xdg-open, open)
+  `o` on a message opens its image in the system viewer (xdg-open, open; `:image [N]` opens picture N)
   from `<data>/images/<file id>.png`. Images are fetched only for the
   thread on screen and kept on disk. Setting `images = on|off`
   (default on).
