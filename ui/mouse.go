@@ -18,6 +18,15 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 		return nil
 	}
 	at := m.hitAt(msg.X, msg.Y)
+	if at != nil && at.kind == hitTab && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+		return m.switchSection(sectionID(at.index))
+	}
+	if m.sec != secChats {
+		if s := m.secs[m.sec]; s != nil {
+			return s.mouse(msg)
+		}
+		return nil
+	}
 	if msg.Action == tea.MouseActionMotion {
 		// only the action row reacts to the mouse passing over it
 		m.hover = hit{}

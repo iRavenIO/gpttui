@@ -100,3 +100,12 @@ Restore from trash, un-favorite, rename and move of a folder, the exact
 parameters of delete forever, the share dialogs (library file and project),
 the Library picker inside "Add sources", pin and unpin of a project,
 archive. Each is measured on a throwaway item right before it is built.
+
+## Library: tabs, filters and search (measured later the same day)
+
+| Screen | Request |
+|---|---|
+| All (root or a folder) | `GET /backend-api/files/library/nodes?...&parent_directory_id=DIR` as above |
+| Images tab | `POST /backend-api/files/library` with `categories:["image"]` |
+| Favorites tab | `GET /backend-api/files/library/favorites?limit=50&include_sites=false` gives `{items,cursor}` |
+| search and filters | `POST /backend-api/global/search` `{query,query_id:UUID,cursor,limit:20,entrypoint:"library_page",source_requests:[{type:"library",filters:{lanes:["image","document","folder"],library_providers:["native","native_shared"],file_types:["documents"],source:"uploaded",directory_id:null}}]}`; items are `{id:"library:LIBFILE",source_type,source_key:"library:document",title,snippet,update_time}`. `file_types`: documents, images, spreadsheets, presentations, pdfs; `source`: uploaded or generated |

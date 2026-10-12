@@ -36,6 +36,10 @@ var commands = []struct{ name, args, help string }{
 	{"detach", "[N]", "take attached file N off, or all of them"},
 	{"dictate", "", "dictate into the composer; again stops (also d, ctrl+d)"},
 	{"talk", "", "voice mode: talk with ChatGPT out loud; again ends it (also v)"},
+	{"chats", "", "show the chats (also gt, gT)"},
+	{"projects", "", "show your projects (also gt, gT)"},
+	{"project", "SUBCOMMAND", "work with projects: new, open, rename, instructions, memory, delete, chat, source ..."},
+	{"library", "SUBCOMMAND", "work with the Library: search, filter, folder, upload, rename, move, favorite, trash ..."},
 	{"search", "[TEXT]", "filter the conversations by title (also /)"},
 	{"reload", "", "load the conversations again"},
 	{"help", "", "every key and command (also ?)"},
@@ -97,6 +101,8 @@ func (m *window) Suggest(l *cmdline.Line) ([]cmdline.Suggestion, int) {
 		return cmdline.Match(opts, word), from
 	}
 	switch resolveCommand(fields[0]) {
+	case "project", "library":
+		return m.sectionComplete(resolveCommand(fields[0]), fields[1:argN], word), from
 	case "attach", "detach":
 		return m.suggestAttach(l, resolveCommand(fields[0]))
 	case "open":
@@ -232,6 +238,12 @@ func (m *window) execute(line string) tea.Cmd {
 		return m.fail(err)
 	}
 	switch p.name {
+	case "chats":
+		return m.switchSection(secChats)
+	case "projects":
+		return m.switchSection(secProjects)
+	case "project", "library":
+		return m.sectionCommand(p.name, p.args, p.rest)
 	case "quit":
 		return m.quit()
 	case "help":

@@ -46,6 +46,14 @@ window.__gpt={
   conversation:async(id)=>(await api('/backend-api/conversation/'+encodeURIComponent(id))).text(),
   models:async()=>(await api('/backend-api/models')).text(),
   request:async(method,path,body)=>(await api(path,method,body)).text(),
+  put:async(addr,mime,b64)=>{
+    const u=new URL(addr);
+    if(u.protocol!=='https:'||!u.hostname.endsWith('.oaiusercontent.com'))throw new Error('refused upload address');
+    const bin=atob(b64);const b=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)b[i]=bin.charCodeAt(i);
+    const r=await fetch(u,{method:'PUT',headers:{'x-ms-version':'2020-04-08','x-ms-blob-type':'BlockBlob','x-ms-blob-content-type':mime,'Content-Type':mime},body:b});
+    if(!r.ok)throw new Error('the file store answered HTTP '+r.status);
+    return 'ok';
+  },
   image:async(id)=>{
     if(!/^file[-_][A-Za-z0-9]+$/.test(id))throw new Error('not a ChatGPT file id');
     const j=await (await api('/backend-api/files/download/'+id)).json();

@@ -197,3 +197,114 @@ var (
 	// ErrVoiceCancelled: VoiceEnd came before voice mode had started.
 	ErrVoiceCancelled = errors.New("voice mode was cancelled")
 )
+
+// --- Projects and the Library (see docs/projects-library.md) ---------------------
+
+// Project is a ChatGPT project.
+type Project struct {
+	ID, Name, Description, Instructions string
+	Emoji, Theme                        string
+	ProjectOnlyMemory                   bool // its memory is hidden from outside chats
+	Created, Updated, LastUsed          time.Time
+	Archived, CanDelete                 bool
+}
+
+// ProjectFile is one source of a project.
+type ProjectFile struct {
+	ID, Name, Type string
+	Size           int64
+	Created        time.Time
+}
+
+// ProjectDetail is a project with its sources.
+type ProjectDetail struct {
+	Project
+	Sources []ProjectFile
+}
+
+// ProjectEdit lists what UpdateProject changes; nil leaves a field.
+type ProjectEdit struct {
+	Name, Instructions *string
+	ProjectOnlyMemory  *bool
+}
+
+// Projector is optional: a Backend that has projects implements it, and the
+// Projects section appears.
+type Projector interface {
+	Projects() ([]Project, error)
+	Project(id string) (ProjectDetail, error)
+	CreateProject(name, instructions string, projectOnlyMemory bool) (Project, error)
+	UpdateProject(id string, edit ProjectEdit) (Project, error)
+	// DeleteProject deletes the project with all its chats, for good.
+	DeleteProject(id string) error
+	// ProjectChats is one page of the project's chats; cursor "" starts and
+	// the returned cursor is "" at the end.
+	ProjectChats(id, cursor string) ([]Conversation, string, error)
+	AddProjectFile(id, path string) error
+	AddProjectText(id, title, text string) error
+	RemoveProjectSource(id, fileID string) error
+	// NewInProject shows the project's page: the next Send starts a chat
+	// in the project (a project chat cannot be temporary).
+	NewInProject(id string) error
+}
+
+// LibraryItem is a file or a folder of the Library.
+type LibraryItem struct {
+	ID, Kind, FileID, Name, ParentID, MIME, Ext, Category string // Kind is "file" or "folder"
+	Size                                                  int64
+	Updated, Created                                      time.Time
+	ChatID                                                string // the chat the file came from
+	Favorite                                              bool
+	FavoriteID                                            string
+	Trashed                                               bool
+}
+
+// IsFolder says whether the item is a folder.
+func (i LibraryItem) IsFolder() bool { return i.Kind == "folder" }
+
+// LibraryQuery says what to list: Search wins over Favorites, Trash, the
+// filters and the folder.
+type LibraryQuery struct {
+	Folder    string // a directory id; "" is the top
+	Search    string
+	Favorites bool
+	Trash     bool
+	Category  string // "", image, document, spreadsheet, presentation, pdf
+	Source    string // "", uploaded, generated
+	Cursor    string
+}
+
+// LibraryUsage is the storage used.
+type LibraryUsage struct {
+	Plan                  string
+	UsedBytes, LimitBytes int64
+	ByType                map[string]LibraryTypeUsage
+	Uploaded, Generated   int64
+}
+
+// LibraryTypeUsage is the size and number of the files of one type.
+type LibraryTypeUsage struct {
+	Bytes int64
+	Count int
+}
+
+// Librarian is optional: a Backend that has the Library implements it, and
+// the Library section appears.
+type Librarian interface {
+	// Library is one page; the returned cursor is "" at the end.
+	Library(q LibraryQuery) ([]LibraryItem, string, error)
+	LibraryFolders(parent string) ([]LibraryItem, error)
+	LibraryUsage() (LibraryUsage, error)
+	CreateLibraryFolder(name, parent string) (LibraryItem, error)
+	RenameLibraryFile(id, name string) error
+	MoveLibraryFile(id, folder string) error
+	DeleteLibraryFolder(id string) error // for good, with everything in it
+	FavoriteLibraryFile(id string) (favoriteID string, err error)
+	UnfavoriteLibraryFile(favoriteID string) error
+	// TrashLibraryFiles moves files to the Trash, kept 30 days.
+	TrashLibraryFiles(items []LibraryItem) error
+	RestoreLibraryFile(id string) error
+	DeleteLibraryFileForever(item LibraryItem) error
+	UploadToLibrary(path string) error
+	DownloadLibraryFile(fileID string) ([]byte, error)
+}

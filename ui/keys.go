@@ -29,6 +29,9 @@ func (m *window) key(k tea.KeyMsg) tea.Cmd {
 	case popCmdline:
 		return m.cmdlineKey(k)
 	}
+	if m.sec != secChats {
+		return m.sectionKey(k)
+	}
 	if m.talk.on {
 		return m.voiceKey(k)
 	}
@@ -147,6 +150,13 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 	key := k.String()
 	if m.opts.Log != nil {
 		m.opts.Log("key %s (%d messages, selected %d, thread %t)", key, len(m.thread.Messages), m.msgSel, m.thread.ID != "")
+	}
+	if m.pendG && (key == "t" || key == "T") {
+		m.pendG = false
+		if key == "T" {
+			return m.stepSection(-1)
+		}
+		return m.stepSection(1)
 	}
 	if key != "g" {
 		defer func() { m.pendG = false }()

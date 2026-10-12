@@ -290,6 +290,14 @@ func (e *Engine) loadPage(reason string) error {
 // address the way the app's router does (pushState and popstate). It
 // waits until the page is there with its composer.
 func (e *Engine) route(path string) error {
+	want, _, _ := strings.Cut(path, "?")
+	return e.routeWhere(path, func(p string) bool { return p == want })
+}
+
+// routeWhere is route for an address the app may answer with another one
+// (a chat in a project is shown at /g/PROJECT-slug/c/ID): ok says which
+// pathnames count as arrived.
+func (e *Engine) routeWhere(path string, ok func(path string) bool) error {
 	raw, err := e.c.eval(routeJS(path), pageWait)
 	if err != nil {
 		return err
@@ -299,18 +307,23 @@ func (e *Engine) route(path string) error {
 	if how == "" {
 		return errors.New("could not move the ChatGPT page")
 	}
-	want, _, _ := strings.Cut(path, "?")
-	return e.waitPath(want)
+	return e.waitWhere(ok)
 }
 
 // waitPath waits until the page shows want (a pathname) and is ready.
 func (e *Engine) waitPath(want string) error {
+	return e.waitWhere(func(p string) bool { return p == want })
+}
+
+// waitWhere waits until the page's pathname is one ok accepts and the page
+// is ready.
+func (e *Engine) waitWhere(ok func(path string) bool) error {
 	for deadline := time.Now().Add(routeWait); ; time.Sleep(buttonPoll) {
 		pg, err := e.where()
 		if err == errEngineStopped {
 			return err
 		}
-		if err == nil && pg.Path == want {
+		if err == nil && ok(pg.Path) {
 			return e.waitReady()
 		}
 		if time.Now().After(deadline) {
@@ -429,7 +442,7 @@ func (e *Engine) Open(id string) (Thread, error) {
 	if !e.page.TryLock() {
 		return Thread{}, ErrBusy
 	}
-	err := e.route("/c/" + id)
+	err := e.routeWhere("/c/"+id, func(p string) bool { return p == "/c/"+id || strings.HasSuffix(p, "/c/"+id) })
 	e.page.Unlock()
 	if err != nil {
 		return Thread{}, err
@@ -1013,4 +1026,17 @@ func Login(opened func()) (bool, error) {
 	}
 	closeBrowser()
 	return false, nil
+}
+
+// NewInProject shows a project's page, whose message box starts a new chat
+// in that project when Send is used (a project chat cannot be temporary).
+func (e *Engine) NewInProject(id string) error {
+	if err := CheckProjectID(id); err != nil {
+		return err
+	}
+	if !e.page.TryLock() {
+		return ErrBusy
+	}
+	defer e.page.Unlock()
+	return e.routeWhere("/g/"+id+"/project", func(p string) bool { return strings.HasPrefix(p, "/g/"+id) && strings.HasSuffix(p, "/project") })
 }

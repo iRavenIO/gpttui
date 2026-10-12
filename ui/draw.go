@@ -67,24 +67,28 @@ func (m *window) View() string {
 		cv.Text(0, 0, "gpttui needs a window of at least 50x12.", tk.Style{}, m.w)
 		return m.pics.overlay(cv.Render(m.mode), nil)
 	}
-	m.drawToolbar(cv)
-	showList := !m.narrow() || m.focus == paneList
-	showChat := !m.narrow() || m.focus != paneList
-	if showList {
-		lw := m.listW()
-		m.panel(cv, 0, 1, lw, m.h-2, "Chats", m.listCount(), m.focus == paneList)
-		m.drawList(cv, 1, 2, lw-2, m.h-4)
-	}
-	if showChat {
-		x, y, w, h, cy, ch := m.chatBox()
-		if m.talk.on {
-			m.drawVoice(cv, x, y, w, h)
-		} else {
-			m.drawChat(cv, x, y, w, h)
+	if m.sec != secChats {
+		m.drawSection(cv)
+	} else {
+		m.drawToolbar(cv)
+		showList := !m.narrow() || m.focus == paneList
+		showChat := !m.narrow() || m.focus != paneList
+		if showList {
+			lw := m.listW()
+			m.panel(cv, 0, 1, lw, m.h-2, "Chats", m.listCount(), m.focus == paneList)
+			m.drawList(cv, 1, 2, lw-2, m.h-4)
 		}
-		m.drawComposer(cv, x, cy, w, ch)
+		if showChat {
+			x, y, w, h, cy, ch := m.chatBox()
+			if m.talk.on {
+				m.drawVoice(cv, x, y, w, h)
+			} else {
+				m.drawChat(cv, x, y, w, h)
+			}
+			m.drawComposer(cv, x, cy, w, ch)
+		}
+		m.drawStatus(cv)
 	}
-	m.drawStatus(cv)
 	switch m.popup {
 	case popHelp:
 		m.drawHelp(cv)
@@ -131,6 +135,9 @@ func (m *window) panel(cv *tk.Canvas, x, y, w, h int, title, right string, focus
 func (m *window) drawToolbar(cv *tk.Canvas) {
 	n := cv.Text(1, 0, "ChatGPT", tk.Style{Bold: true}, 12)
 	x := n + 3
+	if !m.narrow() {
+		x = m.drawTabs(cv, n+2) + 1
+	}
 	if m.temporary {
 		x += cv.Text(x, 0, " Temporary ", tk.Style{BG: m.theme.Orange(), FG: tk.ReadableOn(m.theme.Orange()), Bold: true}, 12) + 2
 	}
@@ -826,7 +833,7 @@ func helpLines() [][2]string {
 }
 
 func (m *window) drawHelp(cv *tk.Canvas) {
-	lines := helpLines()
+	lines := append(helpLines(), m.sectionHelp()...)
 	w, h := min(96, m.w-2), min(len(lines)+4, m.h-2)
 	x, y := (m.w-w)/2, max(1, (m.h-h)/2)
 	bg := m.theme.Pop()

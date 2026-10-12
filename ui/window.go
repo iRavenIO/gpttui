@@ -73,6 +73,10 @@ type window struct {
 	focus pane
 	popup popup
 
+	// the screens other than Chats (see sections.go)
+	sec  sectionID
+	secs [nSections]section
+
 	// sidebar
 	convs     []Conversation
 	more      bool // the last page was full: there may be more
@@ -193,6 +197,7 @@ const (
 	hitChip // the ✕ of an attached file
 	hitCopy // the Copy label of a code block: index is the message, act the block
 	hitLink // a link in an answer: index is the message, act the link
+	hitTab  // a tab of the toolbar: index is the sectionID
 )
 
 type hit struct {
@@ -219,7 +224,7 @@ func newWindow(b Backend, opts Options, theme palette, mode tk.ColorMode) *windo
 	if opts.ReadAloud == "" {
 		opts.ReadAloud = "chatgpt"
 	}
-	return &window{
+	m := &window{
 		b: b, opts: opts, theme: theme, mode: mode,
 		md:         newRenderer(mode, theme.Dark),
 		ta:         ta,
@@ -237,6 +242,8 @@ func newWindow(b Backend, opts Options, theme palette, mode tk.ColorMode) *windo
 		sys:        realSystem{},
 		frameEvery: 120 * time.Millisecond,
 	}
+	m.initSections()
+	return m
 }
 
 // --- messages --------------------------------------------------------------------
@@ -573,6 +580,9 @@ func (m *window) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.voiceEndAnswered(msg)
 	case voiceTickMsg:
 		return m, m.voiceTick(msg)
+	}
+	if cmd, ok := m.sectionMsg(msg); ok {
+		return m, cmd
 	}
 	return m, nil
 }
