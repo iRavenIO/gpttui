@@ -31,6 +31,7 @@ var widgetTags = map[string]bool{
 	"box": false, "row": false, "text": false, "title": false,
 	"grid": false, "grid-item": false, "radio-group": false, "radio": false,
 	"button": false, "CodeBlock": false,
+	"badge": false, "checkbox": false,
 	"divider": true, "icon": true, "Entity": true, "Cite": true, "AsyncImage": true, "Chart": true,
 }
 
@@ -265,18 +266,18 @@ type widgetCtx struct {
 // renderWidgets is md with its widget tags turned into markdown. sources
 // resolve the <Cite> tags; with none they vanish.
 func renderWidgets(md string, sources map[string]Source, speech bool) string {
-	if !strings.Contains(md, "<") {
+	if !strings.Contains(md, "<") && !strings.Contains(md, "{@") {
 		return md
 	}
 	md = dropPartialTag(md)
-	return mapProse(md, func(s string) string {
+	return cleanDSL(mapProse(md, func(s string) string {
 		if !strings.Contains(s, "<") {
 			return s
 		}
 		root := parseWidgets(s)
 		out := (&widgetCtx{sources: sources, speech: speech}).render(root)
 		return reManyBlank.ReplaceAllString(out, "\n\n")
-	})
+	}))
 }
 
 func (c *widgetCtx) kids(n *wnode) string {
@@ -316,6 +317,16 @@ func (c *widgetCtx) render(n *wnode) string {
 	case "Cite":
 		return c.cite(n)
 	case "AsyncImage", "icon":
+		return ""
+	case "badge":
+		if t := strings.TrimSpace(c.kids(n)); t != "" {
+			return "`" + t + "`"
+		}
+		return ""
+	case "checkbox":
+		if t := strings.TrimSpace(c.kids(n)); t != "" {
+			return block("☐ " + t)
+		}
 		return ""
 	case "divider":
 		if c.speech {
