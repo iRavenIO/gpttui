@@ -139,7 +139,10 @@ func (b backend) DeleteLibraryFileForever(item ui.LibraryItem) error {
 	return uiErr(b.e.DeleteLibraryFileForever(engLibItem(item)))
 }
 
-func (b backend) UploadToLibrary(path string) error { return uiErr(b.e.UploadToLibrary(path)) }
+func (b backend) UploadToLibrary(path string) error {
+	_, err := b.e.UploadToLibrary(path)
+	return uiErr(err)
+}
 
 func (b backend) DownloadLibraryFile(fileID string) ([]byte, error) {
 	data, err := b.e.DownloadLibraryFile(fileID)

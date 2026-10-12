@@ -26,6 +26,9 @@ const usage = `gpttui: ChatGPT in the terminal
                            send TEXT (and the files) and print the answer as it arrives
   gpttui list [--json]     conversations, newest first (saved list if read < 1 min ago)
   gpttui show ID [--json]  one conversation
+  gpttui projects ...      projects: list, show, new, edit, delete, chats, source, chat (gpttui projects help)
+  gpttui library ...       the Library: list, folders, usage, mkdir, rename, move, favorite, trash,
+                           restore, forever, rmdir, upload, download (gpttui library help)
   gpttui models [--json]   the models this account can use
   gpttui share ID [--json] make a public link to a conversation (anyone with it can read it)
   gpttui unshare SHARE_ID  remove a link made by share
@@ -68,6 +71,8 @@ func main() {
 		show(args)
 	case "projects":
 		projects(args)
+	case "library":
+		library(args)
 	case "models":
 		models(args)
 	case "share":

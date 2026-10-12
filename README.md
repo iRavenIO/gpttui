@@ -13,16 +13,79 @@ answer is read from the page's own stream, so it appears as it is written.
 gpttui                   the window
 gpttui login             sign in once (a window opens and closes itself once you are in)
 gpttui setup [--update]  get the browser engine now (done by itself on the first run)
-gpttui ask [--temp] [--chat ID] [--model SLUG] [--tool NAME] [--json] [--file PATH]... TEXT
+gpttui ask [--temp] [--chat ID] [--project ID] [--model SLUG] [--tool NAME] [--json] [--file PATH]... TEXT
                          send TEXT (and the files) and print the answer as it arrives
 gpttui list [--json]     conversations, newest first
 gpttui show ID [--json]  one conversation
 gpttui models [--json]   the models this account can use
+gpttui projects ...      projects (see "Projects and Library" below)
+gpttui library ...       the Library (see "Projects and Library" below)
 gpttui share ID [--json] make a public link to a conversation (anyone with it can read it)
 gpttui unshare SHARE_ID  remove a link made by share
 gpttui stop              shut the hidden browser down
 gpttui version
 ```
+
+## Projects and Library
+
+A project keeps chats, instructions and source files together. The Library
+is the account's file store (uploads, generated images and documents, in
+folders). Both have a command line made for scripts: every read command
+takes `--json` (the field names of the Go structs, as `list` and `show`
+use), and the text form is one item per line, tab separated, starting with
+the id, then the date, then the name. Exit codes: 0 done, 1 an error, 2 a
+mistake in the command line. Commands that delete for good need `--yes`.
+
+```
+gpttui projects [list] [--limit N | --all] [--json]
+gpttui projects show ID [--json]
+gpttui projects new NAME [--instructions TEXT] [--memory shared|project] [--json]
+gpttui projects edit ID [--name NAME] [--instructions TEXT | --instructions-file PATH] [--memory shared|project] [--json]
+gpttui projects delete ID --yes
+gpttui projects chats ID [--limit N | --all] [--json]
+gpttui projects source add ID PATH...
+gpttui projects source text ID TITLE (TEXT | --file PATH)
+gpttui projects source rm ID FILE_ID
+gpttui projects chat ID TEXT [--model SLUG] [--json]
+
+gpttui library [list] [--folder ID] [--view VIEW] [--search TEXT] [--limit N | --all] [--json]
+gpttui library folders [--parent ID] [--json]
+gpttui library usage [--json]
+gpttui library mkdir NAME [--parent ID] [--json]
+gpttui library rename ID NEWNAME
+gpttui library move ID FOLDER_ID
+gpttui library favorite ID [--json]
+gpttui library unfavorite ID
+gpttui library trash ID...
+gpttui library restore ID
+gpttui library forever ID --yes
+gpttui library rmdir ID --yes
+gpttui library upload PATH...
+gpttui library download ID [--out DIR]
+```
+
+- `projects delete` deletes the project **with all its chats**, for good.
+  Files the project saved to the Library stay.
+- `ask --project ID TEXT` (or `projects chat ID TEXT`) starts a new chat in
+  the project.
+- `projects show` prints `key: value` lines, the instructions, then one
+  line per source: id, size, name. `--memory project` keeps a project's
+  memory to itself; `shared` shares it with outside chats.
+- Lists read page after page by themselves, at most 100 items unless
+  `--limit N` says otherwise; `--all` has no item cap but never goes past 50
+  pages. `library list` lines are id, date, name, kind (`file` or
+  `folder`), size in bytes. VIEW is one of all (the default), favorites,
+  images, documents, spreadsheets, presentations, pdfs, uploaded,
+  generated, trash. `--search` finds by name and content, and cannot be
+  combined with the favorites or trash views.
+- `library trash` is reversible: the Trash keeps files 30 days, `restore`
+  takes one out. `forever` works on files in the Trash only. `rmdir` deletes
+  a folder with every file and subfolder in it, for good.
+- `library download` writes the file into `--out DIR` (the current folder
+  by default), never overwrites (a second copy is `name (1).ext`), prints
+  the path and refuses files over 100 MB.
+- `library usage` prints `key<TAB>value` lines: plan, used_bytes,
+  limit_bytes, uploaded_bytes, generated_bytes, then `type<TAB>NAME<TAB>bytes<TAB>count`.
 
 ## The window
 

@@ -129,6 +129,35 @@ func readLibraryItems(body string) ([]LibraryItem, string, error) {
 	return out, cursor, nil
 }
 
+// readFavoriteItems reads the favorites list: each entry is
+// {favorite_id, target_ref, item:{...the file...}}.
+func readFavoriteItems(body string) ([]LibraryItem, string, error) {
+	var r struct {
+		Items []struct {
+			FavoriteID string      `json:"favorite_id"`
+			Item       libFileJSON `json:"item"`
+		} `json:"items"`
+		Cursor *string `json:"cursor"`
+	}
+	if err := json.Unmarshal([]byte(body), &r); err != nil {
+		return nil, "", errors.New("could not read the favorites")
+	}
+	out := make([]LibraryItem, 0, len(r.Items))
+	for _, f := range r.Items {
+		if f.Item.ID == "" {
+			continue
+		}
+		it := f.Item.item()
+		it.Favorite, it.FavoriteID = true, f.FavoriteID
+		out = append(out, it)
+	}
+	cursor := ""
+	if r.Cursor != nil {
+		cursor = *r.Cursor
+	}
+	return out, cursor, nil
+}
+
 // readSearchItems reads POST /global/search: items {id:"library:LIBFILE",
 // title, update_time (unix seconds), source_key:"library:document"}.
 func readSearchItems(body string) ([]LibraryItem, string, error) {
@@ -228,11 +257,7 @@ func (e *Engine) Library(q LibraryQuery) ([]LibraryItem, string, error) {
 		if err != nil {
 			return nil, "", err
 		}
-		items, next, err := readLibraryItems(body)
-		for i := range items {
-			items[i].Favorite = true
-		}
-		return items, next, err
+		return readFavoriteItems(body)
 	case q.Trash || q.Category != "" || q.Source != "":
 		req := map[string]any{
 			"cursor": nilIfEmpty(q.Cursor), "limit": 50, "categories": []string{}, "source": nilIfEmpty(q.Source),

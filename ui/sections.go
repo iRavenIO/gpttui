@@ -125,6 +125,8 @@ func (m *window) sectionKey(k tea.KeyMsg) tea.Cmd {
 				return m.stepSection(1)
 			case "T":
 				return m.stepSection(-1)
+			case "g":
+				return s.key(k) // "gg": the section gets one g
 			}
 		}
 		switch k.String() {

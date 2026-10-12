@@ -119,13 +119,12 @@ func readUploadable(path string) (string, []byte, error) {
 }
 
 // UploadToLibrary puts a local file in the Library (nothing is shared).
-func (e *Engine) UploadToLibrary(path string) error {
+func (e *Engine) UploadToLibrary(path string) (fileID string, err error) {
 	name, data, err := readUploadable(path)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = e.uploadBytes(name, data, uploadTarget{useCase: "my_files", library: true})
-	return err
+	return e.uploadBytes(name, data, uploadTarget{useCase: "my_files", library: true})
 }
 
 // AddProjectFile adds a local file to a project's sources.

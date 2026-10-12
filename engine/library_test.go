@@ -58,3 +58,15 @@ func TestMimeOf(t *testing.T) {
 		t.Fatal("mime types")
 	}
 }
+
+func TestReadFavoriteItems(t *testing.T) {
+	body := `{"items":[{"favorite_id":"Acct~libfavorite_1","target_ref":{"type":"library_file","library_file_id":"libfile_1"},"item":{"id":"libfile_1","file_id":"file_9","file_name":"a.txt","directory_id":"libdir_r","file_size_bytes":6,"library_file_category":"text"}},{"favorite_id":"x","item":{}}],"cursor":null}`
+	items, cursor, err := readFavoriteItems(body)
+	if err != nil || cursor != "" || len(items) != 1 {
+		t.Fatalf("%+v %q %v", items, cursor, err)
+	}
+	it := items[0]
+	if it.ID != "libfile_1" || it.FileID != "file_9" || it.Name != "a.txt" || !it.Favorite || it.FavoriteID != "Acct~libfavorite_1" || it.Size != 6 {
+		t.Fatalf("%+v", it)
+	}
+}
