@@ -48,8 +48,8 @@ func (e *Engine) SetTool(name string) error {
 }
 
 const (
-	plusButtonJS  = `document.querySelector('form button[aria-label="Add files and more"]')`
-	thinkButtonJS = `[...document.querySelectorAll('form button')].find(b=>(b.innerText||'').trim()==='Think')`
+	plusButtonJS  = `(` + formJS + `||document).querySelector('button[aria-label="Add files and more"]')`
+	thinkButtonJS = `[...(` + formJS + `||document).querySelectorAll('button')].find(b=>(b.innerText||'').trim()==='Think')`
 )
 
 // menuItemJS finds the tools menu item with this title line.

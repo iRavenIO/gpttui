@@ -69,17 +69,21 @@ window.__gpt={
 
 // readyJS describes the page: loaded, behind a Cloudflare check, composer or
 // login button present.
+// formJS is the composer's form that is on screen: the page also holds a
+// second, empty one (0 x 0) that comes first in the document.
+const formJS = `([...document.querySelectorAll('form')].find(f=>f.getBoundingClientRect().width>0)||document.querySelector('form'))`
+
 const readyJS = `JSON.stringify({rs:document.readyState,host:location.host,cf:/just a moment/i.test(document.title||''),composer:!!document.querySelector('#prompt-textarea,form [contenteditable="true"]'),login:!!document.querySelector('[data-testid="login-button"],a[href*="/auth/login"]')})`
 
 // focusJS puts the cursor in the composer.
 const focusJS = `(()=>{const e=document.querySelector('#prompt-textarea')||document.querySelector('form [contenteditable="true"]')||document.querySelector('[contenteditable="true"]');if(!e)return false;e.focus();return true})()`
 
 // composerStateJS counts the file tiles on the composer and its text.
-const composerStateJS = `(()=>{const c=` + composerJS + `;const f=document.querySelector('form');return JSON.stringify({tiles:f?f.querySelectorAll('[aria-label^="Remove "]').length:0,text:c?c.innerText.trim().length:0})})()`
+const composerStateJS = `(()=>{const c=` + composerJS + `;const f=` + formJS + `;return JSON.stringify({tiles:f?f.querySelectorAll('[aria-label^="Remove "]').length:0,text:c?c.innerText.trim().length:0})})()`
 
 // removeFilesJS clicks every "Remove NAME" button of the composer and
 // answers how many it clicked.
-const removeFilesJS = `(()=>{const f=document.querySelector('form');if(!f)return 0;const l=[...f.querySelectorAll('[aria-label^="Remove "]')];l.forEach(b=>b.click());return l.length})()`
+const removeFilesJS = `(()=>{const f=` + formJS + `;if(!f)return 0;const l=[...f.querySelectorAll('[aria-label^="Remove "]')];l.forEach(b=>b.click());return l.length})()`
 
 // clickSendJS clicks the Send button once it is enabled.
 const clickSendJS = `(()=>{const b=document.querySelector('button[aria-label="Send"]')||document.querySelector('[data-testid="send-button"]')||document.querySelector('form button[type=submit]');if(!b||b.disabled)return false;b.click();return true})()`
@@ -116,7 +120,7 @@ func routeJS(path string) string {
 }
 
 // composerJS finds the composer (a ProseMirror contenteditable in the form).
-const composerJS = `(document.querySelector('form [contenteditable="true"]')||document.querySelector('#prompt-textarea[contenteditable="true"]')||document.querySelector('.ProseMirror[contenteditable="true"]'))`
+const composerJS = `((` + formJS + `||document).querySelector('[contenteditable="true"]')||document.querySelector('#prompt-textarea[contenteditable="true"]')||document.querySelector('.ProseMirror[contenteditable="true"]'))`
 
 // clearComposerJS empties the composer. ChatGPT keeps a draft per chat, and
 // Start Voice is only shown while the composer is empty.

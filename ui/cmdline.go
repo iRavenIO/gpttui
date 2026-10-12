@@ -360,6 +360,9 @@ func (m *window) setTool(args []string) tea.Cmd {
 		}
 		return m.say("Tool for the next message: "+m.tool, false)
 	}
+	if len(args) > 1 {
+		return m.say("One tool per message (deep research already searches the web): :tool research", true)
+	}
 	name := strings.ToLower(args[0])
 	if name == "off" || name == "none" {
 		m.tool = ""
