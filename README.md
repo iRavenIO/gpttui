@@ -13,7 +13,7 @@ answer is read from the page's own stream, so it appears as it is written.
 gpttui                   the window
 gpttui login             sign in once (a window opens and closes itself once you are in)
 gpttui setup [--update]  get the browser engine now (done by itself on the first run)
-gpttui ask [--temp] [--chat ID] [--file PATH]... TEXT
+gpttui ask [--temp] [--chat ID] [--model SLUG] [--json] [--file PATH]... TEXT
                          send TEXT (and the files) and print the answer as it arrives
 gpttui list [--json]     conversations, newest first
 gpttui show ID [--json]  one conversation

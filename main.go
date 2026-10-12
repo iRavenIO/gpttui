@@ -21,7 +21,7 @@ const usage = `gpttui: ChatGPT in the terminal
   gpttui                   the window
   gpttui login             sign in once (a window opens and closes itself once you are in)
   gpttui setup [--update]  get the browser engine now (done by itself on the first run)
-  gpttui ask [--temp] [--chat ID] [--file PATH]... TEXT
+  gpttui ask [--temp] [--chat ID] [--model SLUG] [--json] [--file PATH]... TEXT
                            send TEXT (and the files) and print the answer as it arrives
   gpttui list [--json]     conversations, newest first (saved list if read < 1 min ago)
   gpttui show ID [--json]  one conversation
@@ -198,6 +198,8 @@ func ask(args []string) {
 	fs := flag.NewFlagSet("ask", flag.ExitOnError)
 	temp := fs.Bool("temp", false, "use a temporary chat (not kept in the history)")
 	chat := fs.String("chat", "", "continue this conversation")
+	asJSON := fs.Bool("json", false, "print one JSON object at the end: conversation_id, title, answer")
+	model := fs.String("model", "", "use this model (gpttui models lists the slugs)")
 	var files fileList
 	fs.Var(&files, "file", "attach this file (repeatable)")
 	fs.Parse(args)
@@ -216,15 +218,36 @@ func ask(args []string) {
 		} else if err := e.New(*temp); err != nil {
 			return err
 		}
+		if *model != "" {
+			e.SetModel(*model)
+		}
 		events, err := e.Send(text, files)
 		if err != nil {
 			return err
 		}
 		// Text is the whole answer so far: print only what is new.
 		printed := ""
+		out := struct {
+			ConversationID string `json:"conversation_id"`
+			Title          string `json:"title"`
+			Answer         string `json:"answer"`
+		}{ConversationID: *chat}
 		for ev := range events {
 			if ev.Kind == "error" {
 				return ev.Err
+			}
+			if ev.ConversationID != "" {
+				out.ConversationID = ev.ConversationID
+			}
+			if ev.Title != "" {
+				out.Title = ev.Title
+			}
+			out.Answer = ev.Text
+			if *asJSON {
+				if ev.Kind == "done" {
+					break
+				}
+				continue
 			}
 			if strings.HasPrefix(ev.Text, printed) {
 				fmt.Print(ev.Text[len(printed):])
@@ -235,6 +258,9 @@ func ask(args []string) {
 			if ev.Kind == "done" {
 				break
 			}
+		}
+		if *asJSON {
+			return printJSON(out)
 		}
 		fmt.Println()
 		return nil
