@@ -64,6 +64,8 @@ func runWindow() error {
 		CachePath:   cachePath(),
 		PasteAsFile: pasteAsFile(cfg),
 		PasteDir:    filepath.Join(engine.DataDir(), "paste"),
+		Images:      cfg["images"],
+		ImageDir:    filepath.Join(engine.DataDir(), "images"),
 		Quit:        hup.Done(),
 	})
 }

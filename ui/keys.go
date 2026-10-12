@@ -154,6 +154,9 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 	}
 	count := m.count
 	m.count = 0
+	if m.walk.on && key != "]" && key != "[" && key != "y" && key != "enter" && key != "esc" {
+		m.walk.on = false
+	}
 	switch key {
 	case "q", "ctrl+c":
 		return m.quit()
@@ -164,7 +167,17 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 	case "/":
 		m.focus, m.filtering = paneList, true
 		m.listSel, m.listTop = 0, 0
+	case "]":
+		return m.walkCode(1)
+	case "[":
+		return m.walkCode(-1)
+	case "o":
+		return m.openImage(0)
 	case "esc":
+		if m.walk.on {
+			m.walk.on = false
+			return nil
+		}
 		if m.filter != "" {
 			m.filter, m.listSel, m.listTop = "", 0, 0
 		}
@@ -212,6 +225,9 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 	case "ctrl+y":
 		m.scrollChat(-1)
 	case "enter":
+		if m.walk.on {
+			return m.copyWalked()
+		}
 		if m.focus == paneList {
 			if v := m.visible(); m.listSel < len(v) {
 				return m.open(m.convs[v[m.listSel]].ID)
@@ -226,6 +242,9 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 	case "y":
 		if count > 0 {
 			return m.copyCode(count)
+		}
+		if m.walk.on {
+			return m.copyWalked()
 		}
 		return m.copyAnswer()
 	case "Y":

@@ -35,7 +35,7 @@ func (m *window) actionsAt() int {
 		return -1
 	}
 	msg := m.thread.Messages[i]
-	if msg.Role != "assistant" || strings.TrimSpace(msg.Text) == "" {
+	if msg.Role != "assistant" || (strings.TrimSpace(msg.Text) == "" && len(msg.Images) == 0) {
 		return -1
 	}
 	if m.streaming() && i == len(m.thread.Messages)-1 {
@@ -95,7 +95,7 @@ func (m *window) drawActions(cv *tk.Canvas, x, y, w, i int) {
 		}
 		bg := tk.Style{BG: m.theme.Sel()}
 		keySt := tk.Style{BG: bg.BG, FG: accent, Bold: true}
-		if m.hover.act == p.act && m.hover.index == i {
+		if m.hover.kind == hitAction && m.hover.act == p.act && m.hover.index == i {
 			bg = tk.Style{BG: accent, FG: tk.ReadableOn(accent)}
 			keySt = tk.Style{BG: accent, FG: bg.FG, Bold: true}
 		}

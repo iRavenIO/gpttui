@@ -131,6 +131,14 @@ type window struct {
 	// a yes/no question in the status line, and what yes does
 	ask *confirm
 
+	// code blocks and pictures (see codebox.go and images.go)
+	walk    walkState
+	copied  copiedState
+	pics    *pictures
+	imgs    map[string]*imgState
+	place   []placement
+	imgBusy bool // a picture is being fetched
+
 	lastShare    string // the share id of the last link made here
 	dictStarting bool
 	dictStopping bool
@@ -168,6 +176,7 @@ const (
 	hitChat
 	hitAction
 	hitChip // the ✕ of an attached file
+	hitCopy // the Copy label of a code block: index is the message, act the block
 )
 
 type hit struct {
@@ -203,6 +212,8 @@ func newWindow(b Backend, opts Options, theme palette, mode tk.ColorMode) *windo
 		model:      opts.Model,
 		voice:      opts.Voice,
 		copyText:   clip.Copy,
+		pics:       &pictures{},
+		imgs:       map[string]*imgState{},
 		now:        time.Now,
 		titleAsked: map[string]bool{},
 		sys:        realSystem{},
@@ -419,7 +430,7 @@ func plainError(err error) string {
 	return strings.ReplaceAll(s, "\n", " ")
 }
 
-func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *window) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
@@ -801,6 +812,9 @@ func (m *window) event(msg eventMsg) tea.Cmd {
 	if p := m.placeholder(); ev.MessageID != "" && p != nil {
 		p.ID = ev.MessageID
 	}
+	if p := m.placeholder(); p != nil && ev.Images != nil {
+		p.Images = ev.Images
+	}
 	switch ev.Kind {
 	case "error":
 		if ev.Text != "" {
@@ -879,7 +893,7 @@ func (m *window) finishAnswer() {
 		return
 	}
 	m.showAnswer()
-	if p := m.placeholder(); p != nil && strings.TrimSpace(p.Text) == "" {
+	if p := m.placeholder(); p != nil && strings.TrimSpace(p.Text) == "" && len(p.Images) == 0 {
 		m.thread.Messages = m.thread.Messages[:len(m.thread.Messages)-1]
 		m.msgSel = len(m.thread.Messages) - 1
 	}
@@ -937,7 +951,7 @@ func (m *window) copyAnswer() tea.Cmd {
 	if !ok || strings.TrimSpace(msg.Text) == "" {
 		return m.say("Nothing to copy: choose a message first", true)
 	}
-	if err := m.copyText(msg.Text); err != nil {
+	if err := m.copyText(cleanMarkup(msg.Text)); err != nil {
 		return m.fail(err)
 	}
 	if msg.Role == "user" {
@@ -965,7 +979,7 @@ func (m *window) copyCode(n int) tea.Cmd {
 	if err := m.copyText(blocks[n-1].Body); err != nil {
 		return m.fail(err)
 	}
-	return m.say(fmt.Sprintf("Copied code block %d", n), false)
+	return tea.Batch(m.say(fmt.Sprintf("Copied code block %d", n), false), m.flashCopied(n))
 }
 
 func plural(n int, word string) string {

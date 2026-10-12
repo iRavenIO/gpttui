@@ -58,6 +58,7 @@ func (m *window) chatRows() int {
 
 func (m *window) View() string {
 	m.hits = m.hits[:0]
+	m.place = m.place[:0]
 	if m.w == 0 || m.h == 0 {
 		return ""
 	}
@@ -90,7 +91,7 @@ func (m *window) View() string {
 	case popCmdline:
 		m.cmd.Draw(cv, m.theme.Pop(), m.theme.Sel())
 	}
-	return cv.Render(m.mode)
+	return m.pics.overlay(cv.Render(m.mode), m.place)
 }
 
 func (m *window) listCount() string {
@@ -319,7 +320,11 @@ const (
 	lineBubble
 	lineBubbleBottom
 	lineAnswer
-	lineCode
+	lineCodeTop
+	lineCodeBody
+	lineCodeBottom
+	lineImage
+	lineImageNote
 	lineWriting
 	lineActions
 )
@@ -332,6 +337,10 @@ type chatLine struct {
 	bw    int // bubble width
 	block int // code block number
 	lang  string
+	img   int // image number in its message, for lineImage and lineImageNote
+	row   int // row of the image, for lineImage
+	rows  int // rows the image takes
+	cols  int // cells the image is wide
 }
 
 func (m *window) bubbleMax(w int) int { return max(20, w*4/5) }
@@ -369,25 +378,18 @@ func (m *window) layoutMessages(msgs []Message, w int, writing bool, actionsAt i
 		}
 		out = append(out, chatLine{kind: lineName, text: "ChatGPT", msg: i})
 		streamingThis := writing && i == len(msgs)-1
-		if strings.TrimSpace(msg.Text) == "" {
+		hasText := strings.TrimSpace(msg.Text) != ""
+		if !hasText && len(msg.Images) == 0 {
 			if streamingThis {
 				out = append(out, chatLine{kind: lineWriting, msg: i})
 			}
 			continue
 		}
-		blocks := codeBlocks(msg.Text)
-		for _, l := range m.md.lines(msg.Text, max(10, w-3)) {
-			if sm := codeMarkRe.FindStringSubmatch(stripANSI(l)); sm != nil {
-				n := 0
-				fmt.Sscanf(sm[1], "%d", &n)
-				lang := ""
-				if n >= 1 && n <= len(blocks) {
-					lang = blocks[n-1].Lang
-				}
-				out = append(out, chatLine{kind: lineCode, msg: i, block: n, lang: lang})
-				continue
-			}
-			out = append(out, chatLine{kind: lineAnswer, text: l, msg: i})
+		if hasText {
+			out = append(out, m.answerLines(i, msg.Text, w)...)
+		}
+		for n, im := range msg.Images {
+			out = append(out, m.imageLines(i, n, im, w-2)...)
 		}
 		if streamingThis {
 			out = append(out, chatLine{kind: lineWriting, msg: i})
@@ -395,6 +397,63 @@ func (m *window) layoutMessages(msgs []Message, w int, writing bool, actionsAt i
 		if i == actionsAt {
 			out = append(out, chatLine{kind: lineAnswer, msg: i}, chatLine{kind: lineActions, msg: i})
 		}
+	}
+	return out
+}
+
+// answerLines is the markdown of answer i as rows at width w, the code
+// blocks as boxes: the renderer leaves a marker before and after each, and
+// the lines between are the block's.
+func (m *window) answerLines(i int, text string, w int) []chatLine {
+	var out []chatLine
+	blocks := codeBlocks(text)
+	in := 0
+	var region []string
+	closeBlock := func() {
+		for len(region) > 0 && strings.TrimSpace(stripANSI(region[0])) == "" {
+			region = region[1:]
+		}
+		for len(region) > 0 && strings.TrimSpace(stripANSI(region[len(region)-1])) == "" {
+			region = region[:len(region)-1]
+		}
+		lang := ""
+		if in >= 1 && in <= len(blocks) {
+			lang = blocks[in-1].Lang
+		}
+		out = append(out, chatLine{kind: lineCodeTop, msg: i, block: in, lang: lang})
+		for _, l := range region {
+			l = strings.ReplaceAll(dropIndent(l, codeMargin), "\t", "    ")
+			out = append(out, chatLine{kind: lineCodeBody, text: l, msg: i, block: in})
+		}
+		if len(region) == 0 {
+			out = append(out, chatLine{kind: lineCodeBody, msg: i, block: in})
+		}
+		out = append(out, chatLine{kind: lineCodeBottom, msg: i, block: in})
+		in, region = 0, nil
+	}
+	for _, l := range m.md.lines(text, max(10, w-3)) {
+		plain := stripANSI(l)
+		if in == 0 {
+			if loc := codeMarkRe.FindStringSubmatchIndex(plain); loc != nil {
+				// text before the marker (a list item) stays
+				l = strings.Replace(l, plain[loc[0]:loc[1]], "", 1)
+				if strings.TrimSpace(stripANSI(l)) != "" {
+					out = append(out, chatLine{kind: lineAnswer, text: l, msg: i})
+				}
+				fmt.Sscanf(plain[loc[2]:loc[3]], "%d", &in)
+				continue
+			}
+			out = append(out, chatLine{kind: lineAnswer, text: l, msg: i})
+			continue
+		}
+		if codeEndRe.MatchString(plain) {
+			closeBlock()
+			continue
+		}
+		region = append(region, l)
+	}
+	if in != 0 {
+		closeBlock()
 	}
 	return out
 }
@@ -423,37 +482,21 @@ func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
 		return
 	}
 	lines := m.layout(iw)
-	maxScroll := max(0, len(lines)-area)
-	if m.reveal && m.msgSel >= 0 {
-		first, last := -1, -1
-		for i, l := range lines {
-			if l.msg == m.msgSel {
-				if first < 0 {
-					first = i
-				}
-				last = i
-			}
-		}
-		if first >= 0 {
-			if first-1 < m.scroll || last-first+1 > area {
-				m.scroll = max(0, first-1)
-			} else if last >= m.scroll+area {
-				m.scroll = last - area + 1
-			}
-		}
-		m.reveal = false
-	}
-	if m.follow {
-		m.scroll = maxScroll
-	}
-	m.scroll = max(0, min(m.scroll, maxScroll))
-	m.follow = m.scroll == maxScroll
+	maxScroll := m.settleScroll(lines, area)
 	for row := 0; row < area && m.scroll+row < len(lines); row++ {
 		l := lines[m.scroll+row]
 		ly := top + row
 		m.drawLine(cv, ix, ly, iw, l)
 		if l.msg >= 0 {
 			m.hits = append(m.hits, hit{x: x + 1, y: ly, w: w - 2, h: 1, kind: hitMessage, index: l.msg})
+		}
+		if l.kind == lineCodeTop {
+			if cx, cw, ok := m.copyLabelAt(ix+2, iw-2, l); ok {
+				m.hits = append(m.hits, hit{x: cx, y: ly, w: cw, h: 1, kind: hitCopy, index: l.msg, act: l.block})
+			}
+		}
+		if l.kind == lineImage {
+			m.placeImage(ix+2, ly, l, row, area)
 		}
 		if l.kind == lineActions {
 			for _, p := range m.placeActions(l.msg, ix+2, iw-2) {
@@ -469,6 +512,38 @@ func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
 	if m.scroll < maxScroll {
 		cv.TextRight(x, y+h-1, w-2, " ↓ more  G to the end ", tk.Style{FG: m.theme.Accent()})
 	}
+}
+
+// settleScroll fixes the scroll for this frame (a revealed message or code
+// block, the end while following) and returns the largest scroll.
+func (m *window) settleScroll(lines []chatLine, area int) int {
+	maxScroll := max(0, len(lines)-area)
+	if m.reveal && m.msgSel >= 0 {
+		first, last := -1, -1
+		for i, l := range lines {
+			if l.msg != m.msgSel || (m.walk.on && !(l.block == m.walk.block && l.kind >= lineCodeTop && l.kind <= lineCodeBottom)) {
+				continue
+			}
+			if first < 0 {
+				first = i
+			}
+			last = i
+		}
+		if first >= 0 {
+			if first-1 < m.scroll || last-first+1 > area {
+				m.scroll = max(0, first-1)
+			} else if last >= m.scroll+area {
+				m.scroll = last - area + 1
+			}
+		}
+		m.reveal = false
+	}
+	if m.follow {
+		m.scroll = maxScroll
+	}
+	m.scroll = max(0, min(m.scroll, maxScroll))
+	m.follow = m.scroll == maxScroll
+	return maxScroll
 }
 
 func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) {
@@ -515,7 +590,7 @@ func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) {
 				cv.Text(bx+2, y, l.text, inside, l.bw-4)
 			}
 		}
-	case lineAnswer, lineCode, lineWriting, lineActions:
+	case lineAnswer, lineCodeTop, lineCodeBody, lineCodeBottom, lineImage, lineImageNote, lineWriting, lineActions:
 		bar := tk.Style{FG: m.theme.Line()}
 		if sel {
 			bar = tk.Style{FG: accent, Bold: true}
@@ -527,14 +602,12 @@ func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) {
 			m.drawActions(cv, ax, y, aw, l.msg)
 		case lineWriting:
 			cv.Text(ax, y, "●●●", tk.Style{FG: accent}, 3)
-		case lineCode:
-			label := fmt.Sprintf(" %d ", l.block)
-			n := cv.Text(ax, y, label, tk.Style{BG: accent, FG: tk.ReadableOn(accent), Bold: true}, aw)
-			info := firstOf(l.lang, "code")
-			if sel {
-				info += fmt.Sprintf("  ·  %dy copies it", l.block)
-			}
-			cv.Text(ax+n+1, y, info, tk.Style{Faint: true}, aw-n-1)
+		case lineCodeTop, lineCodeBody, lineCodeBottom:
+			m.drawCode(cv, ax, y, aw, l)
+		case lineImage:
+			m.drawImageRow(cv, ax, y, aw, l)
+		case lineImageNote:
+			m.drawImageNote(cv, ax, y, aw, l)
 		default:
 			plain := stripANSI(l.text)
 			if tk.HasRTL(plain) {
@@ -605,7 +678,7 @@ func (m *window) hints() string {
 	case m.focus == paneComposer:
 		return "enter send · ctrl+v paste · ctrl+d dictate · esc back · tab chats"
 	case m.focus == paneChat:
-		return "jk message · y copy · Ny code · r read · S share · d dictate · v talk · ? keys"
+		return "jk message · y copy · [ ] code blocks · r read · o picture · S share · d dictate · v talk · ? keys"
 	}
 	return "jk move · enter open · n new · / search · : command · ? keys"
 }
@@ -674,10 +747,12 @@ func helpLines() [][2]string {
 		{"#", "The selected answer"},
 		{"y", "copy it (markdown)"},
 		{"Y", "copy its last code block"},
-		{"1y .. 9y", "copy its code block N (the number shown above each block)"},
+		{"1y .. 9y", "copy its code block N (the number shown on the box's top edge)"},
+		{"] [", "walk to the next or previous code block of the chat; y or enter copies it, esc leaves"},
+		{"o", "open the answer's chart or image in the system viewer (:open-image N for another)"},
 		{"r", "read it aloud; r again stops"},
 		{"S", "share the conversation: asks first, then copies a public link anyone can open"},
-		{"mouse", "the row under the answer: click Copy, Share, Read aloud or a code block"},
+		{"mouse", "the row under the answer: click Copy, Share, Read aloud or a code block; ⧉ Copy on a block's top edge copies that block"},
 		{"#", "Speaking"},
 		{"d", "dictate: speak, d again puts the words into the composer to edit and send"},
 		{"ctrl-d", "the same in the composer"},
@@ -699,6 +774,7 @@ func helpLines() [][2]string {
 		[2]string{"read_aloud", "chatgpt plays ChatGPT's voice (mpv, ffplay, pw-play or paplay); susu hands it to susu"},
 		[2]string{"voice", "ChatGPT's voice for reading aloud: " + strings.Join(voices, ", ")},
 		[2]string{"paste_as_file", "a paste longer than this many characters (or over 40 lines) becomes an attached file; default 2000, 0 never"},
+		[2]string{"images", "on (default) draws charts and images in the answers; off shows one line and fetches nothing (GPTTUI_IMAGES=kitty|sixel|off picks the terminal's way)"},
 	)
 	return out
 }

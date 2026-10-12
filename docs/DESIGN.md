@@ -630,3 +630,19 @@ attaches from the command line.
   (`wl-paste`, `xclip`, macOS `osascript`) as `Pasted image.png`; when
   the clipboard has no image it pastes its text by the rule above.
 - A user message shows its attachments as chips in its bubble.
+
+### Rendering, as built
+
+- `markCode` puts a marker paragraph before and after each fenced block
+  (an unclosed block gets its closing fence); `answerLines` turns the
+  rendered lines between the markers into a box (top edge, body, bottom
+  edge). Glamour indents code by 2; the box takes that off.
+- `prepare` = `cleanMarkup` then `renderMath`, both skipping fenced and
+  inline code. Copy uses `cleanMarkup` only (the LaTeX stays as written);
+  rendering and read aloud use `prepare`.
+- Pictures: `ui/pictures.go` finds the protocol (env, then a kitty query
+  plus DA1), `ui/images.go` fetches and lays out. Kitty bytes are sent
+  once, outside the frames; each frame deletes the placements on its first
+  line and places the pictures on their last rows, with markers so
+  Bubble Tea redraws those lines when a picture moves. A picture shows
+  only when all its rows are in view.

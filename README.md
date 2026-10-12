@@ -27,8 +27,11 @@ gpttui version
 ## The window
 
 - Left: your conversations, pinned first. `/` searches them.
-- Right: the open conversation. Answers are rendered markdown with
-  highlighted code; every code block has a number.
+- Right: the open conversation. Answers are rendered markdown. Each code
+  block is a rounded box with its number and language on the top edge and a
+  clickable `⧉ Copy` (it shows `✓ Copied` for a moment). Math is shown as
+  Unicode (x², ≤, √, α, a/b) and ChatGPT's widget markup is left out.
+  Charts and images are drawn inside the answer.
 - Bottom: the message box. Enter sends, Alt+Enter starts a new line.
 
 Keys: `j` `k` move, `gg` `G`, `h` `l` or Tab between panels, Enter opens,
@@ -38,6 +41,11 @@ history), `y` copies the answer, `Y` its last code block, `2y` code block 2,
 command line (`:new`, `:temp`, `:open`, `:model`, `:voice`, `:copy`,
 `:read`, `:share`, `:unshare`, `:dictate`, `:talk`, `:quit`), `?` every
 key, `q` quits.
+
+`]` and `[` walk the code blocks of the chat (they select the block's
+message and scroll to it); `y` or Enter copies the block you walked to, Esc
+leaves. `o` opens the selected answer's chart in the system viewer
+(`xdg-open`, `open` on macOS), `:open-image N` another one.
 
 Under the selected answer a row shows what you can do with it: `y` Copy,
 `S` Share, `r` Read aloud and `1y` `2y` for its code blocks. The mouse can
@@ -82,7 +90,19 @@ Microphone.
 read_aloud = chatgpt   # chatgpt (ChatGPT's own voice) or susu
 voice = cove           # ChatGPT's read aloud voice
 paste_as_file = 2000   # a longer paste becomes a file; 0 never
+images = on            # on or off: draw charts and images in the answers
 ```
+
+## Charts and images
+
+Pictures are drawn at the width of the chat, at most 20 rows high, with the
+kitty graphics protocol (kitty, Ghostty, WezTerm) or Sixel (foot, WezTerm,
+iTerm2, ...); gpttui asks the terminal which one it has when it starts. In a
+terminal with neither, or inside tmux, one line stands in:
+`Chart · 790×489 · o opens it`. Pictures are fetched only for the messages on
+screen, one at a time, and kept in `<data dir>/images/<file id>.png`.
+`GPTTUI_IMAGES=kitty|sixel|off` forces the choice. `images = off` in the
+settings draws only that line and fetches nothing.
 
 ## When something goes wrong
 
