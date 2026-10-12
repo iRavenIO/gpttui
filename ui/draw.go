@@ -715,6 +715,10 @@ func (m *window) drawComposer(cv *tk.Canvas, x, y, w, h int) {
 
 func (m *window) hints() string {
 	switch {
+	case m.sec == secProjects:
+		return "jk move · enter open · 1 2 3 views · n new · e rename · i instructions · c chat · : command · gt tabs · ? keys"
+	case m.sec == secLibrary:
+		return "jk move · enter open · [ ] views · / search · * favorite · x trash · u upload · d download · : command · gt tabs · ? keys"
 	case m.talk.on:
 		return "m mute · v or esc ends voice mode · ? keys"
 	case m.filtering:
