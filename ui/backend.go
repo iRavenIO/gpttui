@@ -41,6 +41,19 @@ type Thread struct {
 	ID, Title string
 	Model     string // the conversation's default model, when known
 	Messages  []Message
+	Sources   map[string]Source // pages the answers cite, by ref ("turn3search1")
+}
+
+// Source is a page an answer cites.
+type Source struct {
+	URL, Title, Domain, Snippet string
+}
+
+// Sourcer is optional: a Backend that can read a conversation's sources
+// implements it, and the window asks once an answer is complete (the
+// stream brings the citation tags before the pages they point to).
+type Sourcer interface {
+	Sources(conversationID string) (map[string]Source, error)
 }
 
 // Model is a ChatGPT model the account can use.

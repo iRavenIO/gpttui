@@ -256,8 +256,7 @@ func (m *window) linksOf(i int) []link {
 	if i < 0 || i >= len(m.thread.Messages) {
 		return nil
 	}
-	_, links := linkify(prepare(m.thread.Messages[i].Text))
-	return links
+	return m.linksIn(m.thread.Messages[i].Text)
 }
 
 // openLink opens link n of message i in the system browser.

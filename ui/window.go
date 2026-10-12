@@ -147,6 +147,9 @@ type window struct {
 	prevBusy     bool                  // a preview is being fetched
 	prevArmed    bool                  // a timer waits to fetch a failed preview again
 	linkMemo     map[string][]link
+	sources      map[string]Source // pages the answers cite, by ref
+	wantSrc      bool              // the sources of the open chat are to be read again
+	dispMemo     map[string]string
 	pins         map[string]bool // chats pinned in gpttui itself
 	renameID     string          // the chat the ":rename" typed by the key is for
 	dictStarting bool
@@ -504,6 +507,7 @@ func (m *window) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.fail(msg.err)
 		}
 		m.thread, m.temporary, m.msgSel, m.scroll, m.follow = Thread{}, msg.temporary, -1, 0, true
+		m.setSources(nil)
 		if note != "" {
 			return m, tea.Batch(m.sayFor(note, false, 2*statusFor), m.startTalk())
 		}
@@ -926,6 +930,7 @@ func (m *window) finishAnswer() {
 	}
 	m.busy, m.events, m.dirty = pageIdle, nil, false
 	m.sendDone()
+	m.wantSrc = true
 	if m.focus == paneComposer {
 		m.ta.Focus()
 	}
@@ -978,7 +983,7 @@ func (m *window) copyAnswer() tea.Cmd {
 	if !ok || strings.TrimSpace(msg.Text) == "" {
 		return m.say("Nothing to copy: choose a message first", true)
 	}
-	if err := m.copyText(cleanMarkup(msg.Text)); err != nil {
+	if err := m.copyText(cleanMarkup(m.display(msg.Text))); err != nil {
 		return m.fail(err)
 	}
 	if msg.Role == "user" {
@@ -1047,6 +1052,7 @@ func (m *window) opened(msg threadMsg) tea.Cmd {
 		return m.fail(msg.err)
 	}
 	m.thread, m.temporary = msg.t, false
+	m.setSources(msg.t.Sources)
 	m.msgSel = len(m.thread.Messages) - 1
 	m.follow, m.scroll = true, 0
 	if !after {

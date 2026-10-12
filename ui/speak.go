@@ -123,7 +123,7 @@ func (m *window) readAloud() tea.Cmd {
 	gen := m.speech.gen
 	m.speech.msgID = msg.ID
 	if m.opts.ReadAloud == "susu" {
-		text := plainText(msg.Text)
+		text := plainText(renderWidgets(msg.Text, nil, true))
 		if text == "" {
 			return m.say("Nothing to read in this message", true)
 		}

@@ -77,6 +77,14 @@ click them too.
   only to public web addresses, never to this machine or its network. Set
   `previews = off` in `~/.config/gpttui/config` to turn the cards and web
   pictures off.
+- ChatGPT's own markup is turned into what the web app shows, not dropped:
+  a `<Cite>` becomes `↗ site` links (clickable, resolved from the
+  conversation's search results once the answer is complete), an `<Entity>`
+  its name, and the card layout (`<box>`, `<row>`, `<text>`, `<divider>`) a
+  quoted card with its columns side by side. The small picture next to an
+  entity (`<AsyncImage>`) is not shown: the web app finds it by image
+  search. Copying an answer gives this readable markdown; reading it aloud
+  skips the chips and cards.
 - The saved list drops a conversation you deleted in ChatGPT as soon as the
   first page of the list is read again.
 - `a` (or `:attach PATH...`) attaches files to the next message; Tab

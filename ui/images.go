@@ -180,6 +180,8 @@ func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.retryArmed = false
 	case previewMsg:
 		m.previewLoaded(v)
+	case sourcesMsg:
+		m.sourcesLoaded(v)
 	case prevRetryMsg:
 		m.prevArmed = false
 	case copiedClearMsg:
@@ -192,7 +194,7 @@ func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	default:
 		_, cmd = m.update(msg)
 	}
-	return m, tea.Batch(cmd, m.wantImages(), m.wantPreviews())
+	return m, tea.Batch(cmd, m.wantImages(), m.wantPreviews(), m.fetchSources())
 }
 
 // wantImages fetches the next picture on screen that is not here yet. One

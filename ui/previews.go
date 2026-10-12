@@ -67,7 +67,7 @@ func (m *window) linksIn(text string) []link {
 	if m.linkMemo == nil {
 		m.linkMemo = map[string][]link{}
 	}
-	_, links := linkify(prepare(text))
+	_, links := linkify(prepare(m.display(text)))
 	m.linkMemo[text] = links
 	return links
 }

@@ -389,7 +389,7 @@ func (m *window) layoutMessages(msgs []Message, w int, writing bool, actionsAt i
 			continue
 		}
 		if hasText {
-			out = append(out, m.answerLines(i, msg.Text, w)...)
+			out = append(out, m.answerLines(i, m.display(msg.Text), w)...)
 		}
 		own := len(msg.Images) + len(m.webImages(i))
 		next := own // the picture number of the next card's picture

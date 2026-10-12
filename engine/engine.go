@@ -46,6 +46,7 @@ type Thread struct {
 	ID, Title string
 	Model     string // the conversation's default_model_slug
 	Messages  []Message
+	Sources   map[string]Source // pages the answers cite, by ref (see sources.go)
 }
 
 type Model struct{ Slug, Title, Description string }

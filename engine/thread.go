@@ -121,7 +121,7 @@ func parseThread(id, body string) (Thread, error) {
 		node = n.Parent
 	}
 
-	th := Thread{ID: id, Title: doc.Title, Model: doc.Model}
+	th := Thread{ID: id, Title: doc.Title, Model: doc.Model, Sources: parseSources(body)}
 	var (
 		pending    []Image
 		pendingMsg *wireMessage // the first tool message that made pending

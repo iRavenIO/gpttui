@@ -52,7 +52,7 @@ func (m *window) actions(i int) []action {
 	}
 	msg := m.thread.Messages[i]
 	var out []action
-	hasText := strings.TrimSpace(cleanMarkup(msg.Text)) != ""
+	hasText := strings.TrimSpace(cleanMarkup(m.display(msg.Text))) != ""
 	if hasText {
 		out = append(out, action{actCopy, "y", "Copy"})
 	}

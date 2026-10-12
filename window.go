@@ -159,7 +159,7 @@ func (b backend) Open(id string) (ui.Thread, error) {
 			ms[i].Attachments = append(ms[i].Attachments, ui.Attachment(a))
 		}
 	}
-	return ui.Thread{ID: t.ID, Title: t.Title, Model: t.Model, Messages: ms}, uiErr(err)
+	return ui.Thread{ID: t.ID, Title: t.Title, Model: t.Model, Messages: ms, Sources: uiSources(t.Sources)}, uiErr(err)
 }
 
 func (b backend) New(temporary bool) error { return uiErr(b.e.New(temporary)) }
@@ -289,3 +289,20 @@ func (b backend) Rename(id, title string) error { return uiErr(b.e.Rename(id, ti
 
 // Delete deletes a conversation from the account (ui.Manager).
 func (b backend) Delete(id string) error { return uiErr(b.e.Delete(id)) }
+
+func uiSources(in map[string]engine.Source) map[string]ui.Source {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]ui.Source, len(in))
+	for k, v := range in {
+		out[k] = ui.Source(v)
+	}
+	return out
+}
+
+// Sources reads the pages a conversation's answers cite (ui.Sourcer).
+func (b backend) Sources(id string) (map[string]ui.Source, error) {
+	in, err := b.e.Sources(id)
+	return uiSources(in), uiErr(err)
+}
