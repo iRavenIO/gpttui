@@ -200,3 +200,139 @@ func TestLessThanInProseStays(t *testing.T) {
 		}
 	}
 }
+
+const genUI = `Here is a demo.
+
+<box gap={4}>
+  <box border radius="xl" padding={3} gap={2}>
+    <title size="md">Visits by channel</title>
+    <text color="secondary" size="sm">Last 30 days</text>
+    <Chart content={{"chartType":"bar","meta":{"title":"Users per channel","description":"Last month"},"xKey":"channel","series":[{"dataKey":"users","label":"Users","valueFormat":"integer"}],"yAxisMin":0,"data":[{"channel":"Google","users":4200},{"channel":"Direct","users":3100},{"channel":"Social","users":2100},{"channel":"Mail","users":0}]}} />
+    <text color="secondary" size="xs">Source: demo</text>
+  </box>
+  <box border radius="xl" padding={3} gap={2}>
+    <title size="md">Traffic share</title>
+    <Chart content={{"chartType":"pie","meta":{"title":"Share","description":"d"},"nameKey":"channel","valueKey":"visits","data":[{"channel":"Organic","visits":600},{"channel":"Direct","visits":300},{"channel":"Social","visits":100}]}} />
+  </box>
+</box>
+
+<box border radius="xl" padding={3} gap={2}>
+  <title size="md">Flow</title>
+  <CodeBlock language="mermaid" editable>
+    flowchart TD
+        A["Start"] --> B["Do <br/> it"]
+        B --> C["End"]
+  </CodeBlock>
+</box>
+
+<box border radius="xl" padding={3} gap={3}>
+  <title size="lg">Options</title>
+  <grid columns={2} gap={2}>
+    <grid-item >
+      <box border radius="lg" padding={3} gap={1}>
+        <icon name="activity" size="xl" />
+        Live data
+        <text color="secondary" size="sm">Updated each minute</text>
+      </box>
+    </grid-item>
+    <grid-item >
+      <box border radius="lg" padding={3} gap={1}>
+        <icon name="map" size="xl" />
+        Maps
+      </box>
+    </grid-item>
+  </grid>
+</box>
+
+<box border radius="xl" padding={4} gap={4}>
+  <text weight="medium">Pick a kind</text>
+  <radio-group value={kind} onChange={setKind} direction="col">
+    <radio value="football">Football analysis</radio>
+    <radio value="kpi">KPI dashboard</radio>
+  </radio-group>
+  <button block onClick={() => GenUI.issueNewTurn("Make it. Kind: "+({"football":"Football","kpi":"KPI"}[kind])+"; go > now")}>Create it</button>
+</box>
+
+Done.`
+
+func TestGenerativeUIBecomesReadableMarkdown(t *testing.T) {
+	got := renderWidgets(genUI, nil, false)
+	for _, bad := range []string{"<box", "<title", "<Chart", "<CodeBlock", "<grid", "<icon", "<radio", "<button", "onClick", "GenUI", "</"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("%q is left in:\n%s", bad, got)
+		}
+	}
+	for _, s := range []string{
+		"### Visits by channel", "**Users per channel**", "*Last month*",
+		"| Channel |  | Users |", "| Google |", "4,200", "| Mail |",
+		"Organic", "60%", "30%", "10%",
+		"```mermaid", `A["Start"] --> B["Do <br/> it"]`, "## Options", "Live data", "Maps",
+		"**Pick a kind**", "○ Football analysis  ", "○ KPI dashboard", "`[ Create it ]`", "Done.",
+	} {
+		if !strings.Contains(got, s) {
+			t.Errorf("%q is missing in:\n%s", s, got)
+		}
+	}
+	// the code block is not indented as markdown would read it as a quote of code
+	for _, l := range strings.Split(got, "\n") {
+		if strings.HasPrefix(l, "    ") && !strings.HasPrefix(strings.TrimSpace(l), "A[") && !strings.HasPrefix(strings.TrimSpace(l), "B ") && !strings.HasPrefix(strings.TrimSpace(l), "B[") && !strings.HasPrefix(strings.TrimSpace(l), "C") {
+			t.Errorf("indented line outside code: %q", l)
+		}
+	}
+	// the cards that hold a table or code are not quoted, so those are drawn as they are
+	if strings.Contains(got, "> |") || strings.Contains(got, "> ```") {
+		t.Errorf("a table or code sits in a quote:\n%s", got)
+	}
+}
+
+func TestChartBars(t *testing.T) {
+	md := chartMarkdown(`{"chartType":"bar","xKey":"k","series":[{"dataKey":"v","label":"V"}],"data":[{"k":"a","v":10},{"k":"b","v":5},{"k":"c","v":0}]}`)
+	var bars []string
+	for _, l := range strings.Split(md, "\n") {
+		if strings.HasPrefix(l, "| a ") || strings.HasPrefix(l, "| b ") || strings.HasPrefix(l, "| c ") {
+			cells := strings.Split(l, "|")
+			bars = append(bars, strings.TrimSpace(cells[2]))
+		}
+	}
+	if len(bars) != 3 || []rune(bars[0])[0] != '█' || len([]rune(bars[0])) != chartBar || len([]rune(bars[1])) != chartBar/2 || bars[2] != "" {
+		t.Fatalf("bars %q in\n%s", bars, md)
+	}
+	if got := chartMarkdown(`{"chartType":"bar","xKey":"k","data":[{"k":"a","x":1,"y":2}]}`); !strings.Contains(got, "| K | X | Y |") {
+		t.Fatalf("two series are columns:\n%s", got)
+	}
+	if chartMarkdown(`not json`) != "" || chartMarkdown(`{"data":[]}`) != "" {
+		t.Fatal("a chart that cannot be read must give nothing")
+	}
+}
+
+func TestFormatNumber(t *testing.T) {
+	for in, want := range map[float64]string{4200: "4,200", 0: "0", 1234567.5: "1,234,567.5", -9876: "-9,876", 12.345: "12.35", 999: "999"} {
+		if got := formatNumber(in); got != want {
+			t.Errorf("%v -> %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestScannerHandlesCodeInAttributes(t *testing.T) {
+	// a > inside {code} and quotes does not end the tag; text after it stays
+	got := renderWidgets(`<button onClick={() => f("a > b", {x: 1})}>Go</button> after`, nil, false)
+	if strings.TrimSpace(got) != "`[ Go ]`\n\n after" {
+		t.Fatalf("%q", got)
+	}
+	// half a tag with code in it is hidden while it streams
+	for _, in := range []string{`Text <button onClick={() =>`, `Text <button onClick={() => f("a`, `Text <Chart content={{"chartType":"b`} {
+		if got := strings.TrimSpace(renderWidgets(in, nil, false)); got != "Text" {
+			t.Errorf("%q -> %q", in, got)
+		}
+	}
+}
+
+func TestNumberedCodeBlocksIncludeWidgetCode(t *testing.T) {
+	m, _, copied := newTest(t, &fakeBackend{})
+	m.thread = Thread{ID: "c", Messages: []Message{{ID: "a", Role: "assistant", Text: "Use:\n\n```go\nfmt.Println(1)\n```\n\n<CodeBlock language=\"mermaid\">\nflowchart TD\n  A --> B\n</CodeBlock>"}}}
+	m.msgSel, m.focus = 0, paneChat
+	keys(m, "2", "y")
+	if len(*copied) != 1 || !strings.Contains((*copied)[0], "A --> B") {
+		t.Fatalf("copied %q", *copied)
+	}
+}

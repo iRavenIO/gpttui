@@ -156,7 +156,7 @@ func (m *window) codePositions() []codePos {
 		if msg.Role != "assistant" {
 			continue
 		}
-		for b := range codeBlocks(msg.Text) {
+		for b := range codeBlocks(m.display(msg.Text)) {
 			out = append(out, codePos{i, b + 1})
 		}
 	}

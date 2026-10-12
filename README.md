@@ -83,8 +83,12 @@ click them too.
   its name, and the card layout (`<box>`, `<row>`, `<text>`, `<divider>`) a
   quoted card with its columns side by side. The small picture next to an
   entity (`<AsyncImage>`) is not shown: the web app finds it by image
-  search. Copying an answer gives this readable markdown; reading it aloud
-  skips the chips and cards.
+  search. A `<Chart>` (bar, line, pie) is drawn as a table with a bar in
+  each row and the numbers; a `<CodeBlock>` (such as a mermaid diagram) is
+  a code box with its source, so it can be copied; `<title>`, `<grid>`,
+  radio choices (`○ text`) and buttons (`[ Label ]`) are drawn as text.
+  Radio choices and buttons cannot be used yet. Copying an answer gives this
+  readable markdown; reading it aloud skips the chips, cards and charts.
 - The saved list drops a conversation you deleted in ChatGPT as soon as the
   first page of the list is read again.
 - `a` (or `:attach PATH...`) attaches files to the next message; Tab

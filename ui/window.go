@@ -998,7 +998,7 @@ func (m *window) copyCode(n int) tea.Cmd {
 	if !ok {
 		return m.say("Nothing to copy: choose a message first", true)
 	}
-	blocks := codeBlocks(msg.Text)
+	blocks := codeBlocks(m.display(msg.Text))
 	if len(blocks) == 0 {
 		return m.say("This message has no code blocks", true)
 	}

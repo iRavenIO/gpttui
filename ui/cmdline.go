@@ -146,7 +146,7 @@ func (m *window) Suggest(l *cmdline.Line) ([]cmdline.Suggestion, int) {
 			return nil, from
 		}
 		var opts []cmdline.Suggestion
-		for i, b := range codeBlocks(msg.Text) {
+		for i, b := range codeBlocks(m.display(msg.Text)) {
 			first := strings.SplitN(strings.TrimSpace(b.Body), "\n", 2)[0]
 			opts = append(opts, cmdline.Suggestion{Insert: strconv.Itoa(i + 1), Label: fmt.Sprintf("%d  %s", i+1, firstOf(b.Lang, "code")), Detail: first})
 		}

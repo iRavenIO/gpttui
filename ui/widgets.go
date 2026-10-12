@@ -19,19 +19,19 @@ import (
 // left alone, and a tag it does not know stays as it is.
 
 var (
-	reWidgetToken = regexp.MustCompile(`<(/?)([A-Za-z][A-Za-z0-9]*)((?:\s+[^<>]*?)?)(/?)>`)
-	reWidgetAttr  = regexp.MustCompile(`([A-Za-z][A-Za-z0-9-]*)(?:=(?:"([^"]*)"|\{(.*?)\}))?`)
-	reRefName     = regexp.MustCompile(`"([^"]+)"`)
-	reRefID       = regexp.MustCompile(`"(turn[0-9]+[a-z_]+[0-9]+)"`)
-	reIndent      = regexp.MustCompile(`\n[ \t]+`)
-	reManyBlank   = regexp.MustCompile(`\n{3,}`)
+	reRefName   = regexp.MustCompile(`"([^"]+)"`)
+	reRefID     = regexp.MustCompile(`"(turn[0-9]+[a-z_]+[0-9]+)"`)
+	reIndent    = regexp.MustCompile(`\n[ \t]+`)
+	reManyBlank = regexp.MustCompile(`\n{3,}`)
 )
 
-// widgetTags are the tags renderWidgets takes; a tag with a name here that
-// closes itself stands alone, the others hold what is inside.
+// widgetTags are the tags renderWidgets takes. true: the tag stands alone;
+// false: it holds what is inside, up to its closing tag.
 var widgetTags = map[string]bool{
-	"box": false, "row": false, "text": false,
-	"divider": true, "icon": true, "Entity": true, "Cite": true, "AsyncImage": true,
+	"box": false, "row": false, "text": false, "title": false,
+	"grid": false, "grid-item": false, "radio-group": false, "radio": false,
+	"button": false, "CodeBlock": false,
+	"divider": true, "icon": true, "Entity": true, "Cite": true, "AsyncImage": true, "Chart": true,
 }
 
 type wnode struct {
@@ -42,6 +42,83 @@ type wnode struct {
 }
 
 func (n *wnode) has(attr string) bool { _, ok := n.attrs[attr]; return ok }
+
+// wtok is one widget tag found in a text.
+type wtok struct {
+	start, end int // where it sits in the text
+	name       string
+	closing    bool
+	self       bool // written <name ... />
+	attrs      string
+}
+
+// scanTag reads a widget tag that starts at s[i] == '<'. Attribute values
+// may be {code} with quotes and > inside, so the end is found by walking
+// the text, not by a pattern. ok is false when it is no known tag; partial
+// is true when the text ends inside a known tag.
+func scanTag(s string, i int) (t wtok, ok, partial bool) {
+	j := i + 1
+	if j < len(s) && s[j] == '/' {
+		t.closing = true
+		j++
+	}
+	k := j
+	for k < len(s) && (s[k] >= 'a' && s[k] <= 'z' || s[k] >= 'A' && s[k] <= 'Z' || s[k] >= '0' && s[k] <= '9' || s[k] == '-') {
+		k++
+	}
+	t.name = s[j:k]
+	if t.name == "" && k >= len(s) {
+		return t, false, true // the text ends at "<" or "</"
+	}
+	if t.name == "" || !(t.name[0] >= 'a' && t.name[0] <= 'z' || t.name[0] >= 'A' && t.name[0] <= 'Z') {
+		return t, false, false
+	}
+	if _, known := widgetTags[t.name]; !known {
+		if k >= len(s) { // the name may still be growing: <Ci
+			for tag := range widgetTags {
+				if strings.HasPrefix(tag, t.name) {
+					return t, false, true
+				}
+			}
+		}
+		return t, false, false
+	}
+	if k < len(s) && s[k] != ' ' && s[k] != '\t' && s[k] != '\n' && s[k] != '>' && s[k] != '/' {
+		return t, false, false // <box2, not a tag
+	}
+	depth := 0
+	var quote byte
+	for p := k; p < len(s); p++ {
+		c := s[p]
+		switch {
+		case quote != 0:
+			if c == '\\' && p+1 < len(s) {
+				p++
+			} else if c == quote {
+				quote = 0
+			}
+		case c == '"' || (depth > 0 && (c == '\'' || c == '`')):
+			quote = c
+		case c == '{':
+			depth++
+		case c == '}':
+			if depth > 0 {
+				depth--
+			}
+		case c == '>' && depth == 0:
+			attrs := s[k:p]
+			if strings.HasSuffix(strings.TrimSpace(attrs), "/") {
+				t.self = true
+				attrs = strings.TrimSuffix(strings.TrimSpace(attrs), "/")
+			}
+			t.attrs, t.start, t.end = attrs, i, p+1
+			return t, true, false
+		case c == '<' && depth == 0 && quote == 0:
+			return t, false, false // a new tag starts: this one was never closed
+		}
+	}
+	return t, false, true
+}
 
 // parseWidgets reads s into a tree. Tags it does not know are text.
 func parseWidgets(s string) *wnode {
@@ -55,27 +132,47 @@ func parseWidgets(s string) *wnode {
 		}
 	}
 	last := 0
-	for _, loc := range reWidgetToken.FindAllStringSubmatchIndex(s, -1) {
-		closing, name, attrs, selfClose := s[loc[2]:loc[3]], s[loc[4]:loc[5]], s[loc[6]:loc[7]], s[loc[8]:loc[9]] == "/"
-		alone, known := widgetTags[name]
-		if !known {
-			continue // stays in the text
+	for i := 0; i < len(s); {
+		lt := strings.IndexByte(s[i:], '<')
+		if lt < 0 {
+			break
 		}
-		text(s[last:loc[0]])
-		last = loc[1]
+		i += lt
+		t, ok, _ := scanTag(s, i)
+		if !ok {
+			i++
+			continue
+		}
+		text(s[last:i])
+		last = t.end
+		i = t.end
+		alone := widgetTags[t.name]
 		switch {
-		case closing == "/":
-			// close the nearest open tag of this name; a stray one is dropped
-			for i := len(stack) - 1; i > 0; i-- {
-				if stack[i].tag == name {
-					stack = stack[:i]
+		case t.closing:
+			for k := len(stack) - 1; k > 0; k-- {
+				if stack[k].tag == t.name {
+					stack = stack[:k]
 					break
 				}
 			}
-		case alone || selfClose:
-			add(&wnode{tag: name, attrs: parseAttrs(attrs)})
+		case alone || t.self:
+			add(&wnode{tag: t.name, attrs: parseAttrs(t.attrs)})
+		case t.name == "CodeBlock":
+			// its content is code, not tags
+			n := &wnode{tag: t.name, attrs: parseAttrs(t.attrs)}
+			end := strings.Index(s[t.end:], "</CodeBlock>")
+			body := s[t.end:]
+			if end >= 0 {
+				body = s[t.end : t.end+end]
+				i = t.end + end + len("</CodeBlock>")
+			} else {
+				i = len(s)
+			}
+			last = i
+			n.kids = []*wnode{{text: body}}
+			add(n)
 		default:
-			n := &wnode{tag: name, attrs: parseAttrs(attrs)}
+			n := &wnode{tag: t.name, attrs: parseAttrs(t.attrs)}
 			add(n)
 			stack = append(stack, n)
 		}
@@ -84,14 +181,75 @@ func parseWidgets(s string) *wnode {
 	return root
 }
 
+// parseAttrs reads name, name="text", name='text' and name={code} (braces
+// may nest); a name alone is true.
 func parseAttrs(s string) map[string]string {
 	out := map[string]string{}
-	for _, m := range reWidgetAttr.FindAllStringSubmatch(s, -1) {
-		v := m[2]
-		if v == "" {
-			v = m[3]
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n') {
+			i++
 		}
-		out[m[1]] = v
+		st := i
+		for i < len(s) && s[i] != '=' && s[i] != ' ' && s[i] != '\t' && s[i] != '\n' {
+			i++
+		}
+		name := s[st:i]
+		if name == "" {
+			break
+		}
+		if i >= len(s) || s[i] != '=' {
+			out[name] = ""
+			continue
+		}
+		i++
+		if i >= len(s) {
+			out[name] = ""
+			break
+		}
+		switch s[i] {
+		case '"', '\'':
+			q := s[i]
+			j := i + 1
+			for j < len(s) && s[j] != q {
+				j++
+			}
+			out[name] = s[i+1 : min(j, len(s))]
+			i = j + 1
+		case '{':
+			depth, j := 0, i
+			var quote byte
+			for ; j < len(s); j++ {
+				c := s[j]
+				if quote != 0 {
+					if c == '\\' {
+						j++
+					} else if c == quote {
+						quote = 0
+					}
+					continue
+				}
+				if c == '"' || c == '\'' || c == '`' {
+					quote = c
+				} else if c == '{' {
+					depth++
+				} else if c == '}' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			out[name] = s[i+1 : min(j, len(s))]
+			i = j + 1
+		default:
+			j := i
+			for j < len(s) && s[j] != ' ' && s[j] != '\t' && s[j] != '\n' {
+				j++
+			}
+			out[name] = s[i:j]
+			i = j
+		}
 	}
 	return out
 }
@@ -170,10 +328,69 @@ func (c *widgetCtx) render(n *wnode) string {
 			return ""
 		}
 		quiet := n.attrs["color"] == "secondary" || n.attrs["color"] == "subtle" || n.attrs["size"] == "xs" || n.attrs["size"] == "sm"
-		if quiet && !c.speech && !strings.ContainsAny(inner, "*`\n") {
-			inner = "*" + inner + "*"
+		strong := n.attrs["weight"] == "medium" || n.attrs["weight"] == "semibold" || n.attrs["weight"] == "bold"
+		if !c.speech && !strings.ContainsAny(inner, "*`\n") {
+			switch {
+			case strong:
+				inner = "**" + inner + "**"
+			case quiet:
+				inner = "*" + inner + "*"
+			}
 		}
 		return block(inner)
+	case "title":
+		inner := strings.TrimSpace(c.kids(n))
+		if inner == "" {
+			return ""
+		}
+		if c.speech {
+			return block(inner)
+		}
+		switch n.attrs["size"] {
+		case "lg", "xl", "2xl":
+			return block("## " + inner)
+		case "sm", "xs":
+			return block("**" + inner + "**")
+		}
+		return block("### " + inner)
+	case "grid", "grid-item":
+		return block(c.kids(n))
+	case "radio-group":
+		in := *c
+		in.depth++
+		var lines []string
+		for _, k := range n.kids {
+			if k.tag == "radio" {
+				if t := strings.TrimSpace(in.render(&wnode{tag: "root", kids: k.kids})); t != "" {
+					lines = append(lines, "○ "+t)
+				}
+			}
+		}
+		return block(strings.Join(lines, "  \n"))
+	case "radio":
+		if t := strings.TrimSpace(c.kids(n)); t != "" {
+			return block("○ " + t)
+		}
+		return ""
+	case "button":
+		if c.speech {
+			return ""
+		}
+		label := strings.TrimSpace(strings.ReplaceAll(c.kids(n), "`", ""))
+		if label == "" {
+			return ""
+		}
+		return block("`[ " + label + " ]`")
+	case "CodeBlock":
+		if c.speech || len(n.kids) == 0 {
+			return ""
+		}
+		return block(fenced(n.attrs["language"], n.kids[0].text))
+	case "Chart":
+		if c.speech {
+			return ""
+		}
+		return chartMarkdown(n.attrs["content"])
 	case "row":
 		var cols []string
 		oneLine := true
@@ -203,7 +420,7 @@ func (c *widgetCtx) render(n *wnode) string {
 		if text == "" {
 			return ""
 		}
-		if card {
+		if card && !hasBlockMarkup(text) { // a table or code inside a quote would not be drawn as one
 			return block(quote(text))
 		}
 		return block(text)
@@ -335,21 +552,59 @@ func (m *window) sourcesLoaded(msg sourcesMsg) {
 // dropPartialTag cuts a widget tag that is still being written off the end
 // of md, so a streaming answer never shows half a tag.
 func dropPartialTag(md string) string {
-	i := strings.LastIndexByte(md, '<')
-	if i < 0 || strings.ContainsRune(md[i:], '>') {
-		return md
-	}
-	name := strings.TrimPrefix(md[i+1:], "/")
-	if j := strings.IndexAny(name, " \t\n"); j >= 0 {
-		name = name[:j]
-	}
-	if name == "" && md[i+1:] != "" && md[i+1:] != "/" {
-		return md // "a < b": a space after the sign is no tag
-	}
-	for tag := range widgetTags {
-		if strings.HasPrefix(tag, name) {
-			return md[:i]
+	for i := 0; i < len(md); {
+		lt := strings.IndexByte(md[i:], '<')
+		if lt < 0 {
+			return md
+		}
+		i += lt
+		t, ok, partial := scanTag(md, i)
+		switch {
+		case ok:
+			i = t.end
+		case partial:
+			if rest := md[i+1:]; rest == "" || rest[0] != ' ' { // "a < b" is no tag
+				return md[:i]
+			}
+			i++
+		default:
+			i++
 		}
 	}
 	return md
+}
+
+var reTableRow = regexp.MustCompile(`(?m)^\s*\|.*\|\s*$`)
+
+// hasBlockMarkup says md holds a fenced block or a table.
+func hasBlockMarkup(md string) bool {
+	return strings.Contains(md, "```") || strings.Contains(md, "~~~") || reTableRow.MatchString(md)
+}
+
+// fenced is code as a fenced block: the indentation it was written with
+// goes, and the fence is longer than any run of backticks inside.
+func fenced(lang, code string) string {
+	lines := strings.Split(strings.Trim(code, "\n"), "\n")
+	indent := -1
+	for _, l := range lines {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		n := len(l) - len(strings.TrimLeft(l, " \t"))
+		if indent < 0 || n < indent {
+			indent = n
+		}
+	}
+	for i, l := range lines {
+		if len(l) >= max(indent, 0) {
+			lines[i] = strings.TrimRight(l[max(indent, 0):], " \t")
+		} else {
+			lines[i] = strings.TrimSpace(l)
+		}
+	}
+	fence := "```"
+	for strings.Contains(code, fence) {
+		fence += "`"
+	}
+	return fence + strings.TrimSpace(lang) + "\n" + strings.Join(lines, "\n") + "\n" + fence
 }

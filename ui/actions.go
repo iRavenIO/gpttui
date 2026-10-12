@@ -63,7 +63,7 @@ func (m *window) actions(i int) []action {
 	if len(m.picList(i)) > 0 && m.imagesOn() {
 		out = append(out, action{actOpen, "o", "Open picture"})
 	}
-	if n := len(codeBlocks(m.thread.Messages[i].Text)); n > 0 {
+	if n := len(codeBlocks(m.display(m.thread.Messages[i].Text))); n > 0 {
 		out = append(out, action{actNone, "", "Code"})
 		for b := 1; b <= n; b++ {
 			out = append(out, action{actCode + b, fmt.Sprintf("%dy", b), ""})
