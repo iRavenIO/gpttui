@@ -676,11 +676,18 @@ func TestMouse(t *testing.T) {
 	b := &fakeBackend{convs: sampleConvs(5)}
 	m, _, _ := newTest(t, b)
 	m.View()
-	// row y=3 is the second conversation (panel top at 1, rows from 2)
-	drive(m, m.mouse(tea.MouseMsg{X: 5, Y: 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}))
+	// row y=4 is the second conversation (panel top at 1, the search row at
+	// 2, the conversations from 3)
+	drive(m, m.mouse(tea.MouseMsg{X: 5, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}))
 	if m.thread.ID != "c1" {
 		t.Fatalf("click opened %q", m.thread.ID)
 	}
+	// a click on the search row starts the search
+	drive(m, m.mouse(tea.MouseMsg{X: 5, Y: 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}))
+	if !m.filtering || m.focus != paneList {
+		t.Fatal("a click on the search field starts the search")
+	}
+	m.filtering = false
 	m.View()
 	for _, h := range m.hits {
 		if h.kind == hitMessage && h.index == 0 {

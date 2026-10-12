@@ -21,6 +21,11 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 	if at != nil && at.kind == hitTab && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 		return m.switchSection(sectionID(at.index))
 	}
+	if at != nil && at.kind == hitSearch && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.sec == secChats {
+		m.focus, m.filtering = paneList, true
+		m.listSel, m.listTop = 0, 0
+		return nil
+	}
 	if m.sec != secChats {
 		if s := m.secs[m.sec]; s != nil {
 			return s.mouse(msg)

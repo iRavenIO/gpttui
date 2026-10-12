@@ -194,10 +194,11 @@ const (
 	hitList
 	hitChat
 	hitAction
-	hitChip // the ✕ of an attached file
-	hitCopy // the Copy label of a code block: index is the message, act the block
-	hitLink // a link in an answer: index is the message, act the link
-	hitTab  // a tab of the toolbar: index is the sectionID
+	hitChip   // the ✕ of an attached file
+	hitCopy   // the Copy label of a code block: index is the message, act the block
+	hitLink   // a link in an answer: index is the message, act the link
+	hitTab    // a tab of the toolbar: index is the sectionID
+	hitSearch // the search field over the sidebar
 )
 
 type hit struct {

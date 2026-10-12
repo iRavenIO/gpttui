@@ -25,7 +25,9 @@ func (m *window) listW() int {
 	return min(42, max(30, m.w/4))
 }
 
-func (m *window) listRows() int { return max(1, m.h-4) }
+// listRows is how many conversations the sidebar shows: the panel's height
+// less its borders and the search row.
+func (m *window) listRows() int { return max(1, m.h-5) }
 
 // composerRows is how many rows the text to send takes (1 to 8).
 func (m *window) composerRows(width int) int {
@@ -76,7 +78,8 @@ func (m *window) View() string {
 		if showList {
 			lw := m.listW()
 			m.panel(cv, 0, 1, lw, m.h-2, "Chats", m.listCount(), m.focus == paneList)
-			m.drawList(cv, 1, 2, lw-2, m.h-4)
+			m.drawSearch(cv, 1, 2, lw-2)
+			m.drawList(cv, 1, 3, lw-2, m.h-5)
 		}
 		if showChat {
 			x, y, w, h, cy, ch := m.chatBox()
@@ -147,26 +150,6 @@ func (m *window) drawToolbar(cv *tk.Canvas) {
 	case m.talk.on:
 		cv.Text(x, 0, "● voice mode  v ends", tk.Style{FG: m.theme.Accent()}, 24)
 	}
-	// the search field over the sidebar, as in Messages
-	if !m.narrow() || m.focus == paneList {
-		search, st := "⌕ Search  /", tk.Style{Faint: true}
-		if m.filtering || m.filter != "" {
-			search = "⌕ " + m.filter
-			if m.filtering {
-				search += "▏"
-			}
-			st = tk.Style{BG: m.theme.Sel()}
-		}
-		w := max(12, min(m.listW()-12, 28))
-		sx := m.listW() - w - 1
-		if m.narrow() {
-			sx = m.w - w - 1
-		}
-		if sx > x+20 || (!m.streaming() && !m.talk.on) {
-			cv.Fill(sx, 0, w, 1, st)
-			cv.Text(sx+1, 0, search, st, w-2)
-		}
-	}
 	// what is being read aloud, on the right
 	if s := m.speakingLabel(); s != "" {
 		cv.TextRight(0, 0, m.w-1, s, tk.Style{FG: m.theme.Accent(), Bold: true})
@@ -184,6 +167,21 @@ func (m *window) speakingLabel() string {
 }
 
 // --- the sidebar -----------------------------------------------------------------
+
+// drawSearch is the search field on the first row of the sidebar.
+func (m *window) drawSearch(cv *tk.Canvas, x, y, w int) {
+	text, st := "⌕ Search  /", tk.Style{Faint: true}
+	if m.filtering || m.filter != "" {
+		text = "⌕ " + m.filter
+		if m.filtering {
+			text += "▏"
+		}
+		st = tk.Style{BG: m.theme.Sel()}
+	}
+	cv.Fill(x, y, w, 1, st)
+	cv.Text(x+1, y, text, st, w-2)
+	m.hits = append(m.hits, hit{x: x, y: y, w: w, h: 1, kind: hitSearch})
+}
 
 func (m *window) drawList(cv *tk.Canvas, x, y, w, h int) {
 	v := m.visible()
