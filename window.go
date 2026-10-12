@@ -264,6 +264,9 @@ func (b backend) VoiceMute(muted bool) error { return uiErr(b.e.VoiceMute(muted)
 
 func (b backend) VoiceEnd() error { return uiErr(b.e.VoiceEnd()) }
 
+// SetTool chooses the page's tool for the next message (ui.Tooler).
+func (b backend) SetTool(name string) error { return uiErr(b.e.SetTool(name)) }
+
 // Rename sets a conversation's title (ui.Manager).
 func (b backend) Rename(id, title string) error { return uiErr(b.e.Rename(id, title)) }
 

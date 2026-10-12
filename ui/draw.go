@@ -690,6 +690,9 @@ func (m *window) drawStatus(cv *tk.Canvas) {
 	if m.temporary {
 		info = append(info, "Temporary")
 	}
+	if m.tool != "" {
+		info = append(info, "tool: "+m.tool)
+	}
 	switch {
 	case m.email != "":
 		info = append(info, m.email)
@@ -731,6 +734,7 @@ func helpLines() [][2]string {
 		{"h l  tab", "the conversations or the chat; tab goes on to the composer"},
 		{"enter", "open the conversation; in the chat, write"},
 		{"#", "Chats"},
+		{"+", "choose a tool for the next message: search, research, image, sketch, think (:tool NAME; off clears)"},
 		{"p", "pin or unpin the conversation (no limit; kept by gpttui, pinned ones go first)"},
 		{"e", "rename the conversation: edit its title on the command line, enter saves it in ChatGPT"},
 		{"D", "delete the conversation from your ChatGPT account: asks first"},

@@ -237,6 +237,8 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 		m.focusComposer()
 	case "n":
 		return m.newChat(false)
+	case "+":
+		m.openCmdline("tool ")
 	case "p":
 		return m.togglePin()
 	case "e":

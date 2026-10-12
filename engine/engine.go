@@ -91,6 +91,7 @@ type Engine struct {
 	voice     *voiceSession
 	dictation int // dictIdle, dictStarting or dictOn
 	model     string
+	tool      string // the tool for the next message (see tools.go)
 	loads     *loadWatch
 }
 
@@ -720,6 +721,24 @@ func (e *Engine) submit(text string, files []string, stopped <-chan struct{}) (e
 		}
 		touched = true
 		if err := e.attach(files, stopped); err != nil {
+			return err
+		}
+	}
+	e.mu.Lock()
+	tool := e.tool
+	e.tool = ""
+	e.mu.Unlock()
+	if tool != "" {
+		// the tool goes in first; its token stands in front of the text
+		if len(files) == 0 {
+			if dirty, err := e.composerDirty(); err == nil && dirty {
+				if err := e.clearAttached(); err != nil {
+					return err
+				}
+			}
+		}
+		touched = true
+		if err := e.pickTool(tool); err != nil {
 			return err
 		}
 	}

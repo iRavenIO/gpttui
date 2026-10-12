@@ -140,6 +140,9 @@ type window struct {
 	retryArmed bool // a timer waits to fetch a failed picture again
 
 	lastShare    string          // the share id of the last link made here
+	tool         string          // the tool for the next message ("" none)
+	sentTool     string          // the tool of the message being sent, for a refused send
+	sureResearch bool            // deep research was confirmed for this send
 	pins         map[string]bool // chats pinned in gpttui itself
 	renameID     string          // the chat the ":rename" typed by the key is for
 	dictStarting bool
@@ -765,7 +768,21 @@ func (m *window) send() tea.Cmd {
 	if why := m.pageBusy(); why != "" {
 		return m.say(why, true)
 	}
+	if m.tool == "research" && !m.sureResearch {
+		m.ask = &confirm{
+			text: "Start deep research? It runs for a long time and Free allows only a few a month. y/n",
+			no:   "Not sent",
+			yes: func() tea.Cmd {
+				m.sureResearch = true
+				defer func() { m.sureResearch = false }()
+				return m.send()
+			},
+		}
+		return nil
+	}
 	m.draft, m.sentAt = m.ta.Value(), len(m.thread.Messages)
+	tool := m.tool
+	m.sentTool, m.tool = tool, ""
 	m.ta.Reset()
 	files, shown := m.takeForSend()
 	now := time.Now()
@@ -777,6 +794,11 @@ func (m *window) send() tea.Cmd {
 	m.ta.Blur()
 	b := m.b
 	return func() tea.Msg {
+		if t, ok := b.(Tooler); ok {
+			if err := t.SetTool(tool); err != nil {
+				return sentMsg{err: err}
+			}
+		}
 		ch, err := b.Send(text, files)
 		return sentMsg{ch: ch, err: err}
 	}
@@ -791,7 +813,7 @@ func (m *window) unsend() {
 	m.msgSel = len(m.thread.Messages) - 1
 	m.busy, m.events, m.dirty = pageIdle, nil, false
 	m.ta.SetValue(m.draft)
-	m.draft = ""
+	m.draft, m.tool, m.sentTool = "", m.sentTool, ""
 	m.restoreSend()
 	m.focusComposer()
 }

@@ -22,6 +22,7 @@ var commands = []struct{ name, args, help string }{
 	{"rename", "TITLE", "give the selected (or open) conversation a new title in ChatGPT (also e on the list)"},
 	{"pin", "", "pin or unpin the selected (or open) conversation; no limit (also p)"},
 	{"delete", "", "delete the selected (or open) conversation from your ChatGPT account; asks first (also D)"},
+	{"tool", "[NAME]", "use a ChatGPT tool for the next message: search, research, image, sketch, think; off clears (also +)"},
 	{"model", "[SLUG]", "use this model for new chats; alone, list them"},
 	{"voice", "[NAME]", "the voice for reading aloud; alone, show it"},
 	{"copy", "[N]", "copy the selected answer, or its code block N (also y, Ny)"},
@@ -38,6 +39,16 @@ var commands = []struct{ name, args, help string }{
 	{"reload", "", "load the conversations again"},
 	{"help", "", "every key and command (also ?)"},
 	{"quit", "", "leave gpttui (also q, :q)"},
+}
+
+// tools are the page's tools ":tool" can choose.
+var tools = []struct{ name, help string }{
+	{"search", "Web search: real-time news and info"},
+	{"research", "Deep research: a detailed report (long; asks first)"},
+	{"image", "Create image"},
+	{"sketch", "Sketch: draw and attach an image"},
+	{"think", "Thinking: for detailed answers"},
+	{"off", "no tool"},
 }
 
 // voices are ChatGPT's read aloud voices.
@@ -112,6 +123,12 @@ func (m *window) Suggest(l *cmdline.Line) ([]cmdline.Suggestion, int) {
 		var opts []cmdline.Suggestion
 		for _, md := range m.models {
 			opts = append(opts, cmdline.Suggestion{Insert: md.Slug, Label: md.Slug, Detail: md.Title})
+		}
+		return cmdline.Match(opts, word), from
+	case "tool":
+		var opts []cmdline.Suggestion
+		for _, t := range tools {
+			opts = append(opts, cmdline.Suggestion{Insert: t.name, Label: t.name, Detail: t.help})
 		}
 		return cmdline.Match(opts, word), from
 	case "voice":
@@ -245,6 +262,8 @@ func (m *window) execute(line string) tea.Cmd {
 			return m.setModel("")
 		}
 		return m.setModel(p.args[0])
+	case "tool":
+		return m.setTool(p.args)
 	case "voice":
 		if len(p.args) == 0 {
 			return m.say("Voice: "+firstOf(m.voice, "the account's"), false)
@@ -323,4 +342,29 @@ func (m *window) findConversation(title string) (Conversation, bool) {
 		}
 	}
 	return Conversation{}, false
+}
+
+// setTool chooses the tool for the next message; alone it shows the tool.
+func (m *window) setTool(args []string) tea.Cmd {
+	if _, ok := m.b.(Tooler); !ok {
+		return m.say("Tools are not available", true)
+	}
+	if len(args) == 0 {
+		if m.tool == "" {
+			return m.say("No tool. :tool search, research, image, sketch or think", false)
+		}
+		return m.say("Tool for the next message: "+m.tool, false)
+	}
+	name := strings.ToLower(args[0])
+	if name == "off" || name == "none" {
+		m.tool = ""
+		return m.say("No tool", false)
+	}
+	for _, t := range tools {
+		if t.name == name && name != "off" {
+			m.tool = name
+			return m.say("Next message uses: "+t.help, false)
+		}
+	}
+	return m.say(fmt.Sprintf("There is no tool %q; tab lists them", name), true)
 }

@@ -108,6 +108,13 @@ type Sharer interface {
 	Unshare(shareID string) error
 }
 
+// Tooler is optional: a Backend that can use one of the page's tools for
+// the next message (web search, deep research, ...) implements it; "" is
+// none (":tool", "+").
+type Tooler interface {
+	SetTool(name string) error
+}
+
 // Manager is optional: a Backend that can rename and delete conversations
 // in the account implements it (":rename", ":delete").
 type Manager interface {

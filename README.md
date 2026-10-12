@@ -61,6 +61,13 @@ click them too.
   `:rename TITLE`) edits the title on the command line and saves it in your
   ChatGPT account. `D` (or `:delete`) deletes the conversation from your
   account and asks first.
+- `+` (or `:tool NAME`) chooses one of ChatGPT's tools for the next message
+  only: `search` (web search), `research` (deep research, asks first: it
+  runs long and Free allows only a few a month), `image`, `sketch` or
+  `think`; `:tool off` clears it. The status line shows it until the message
+  is sent. The tool is picked in the page's own "+" menu when the message
+  goes out (see `docs/composer-tools.md`). Study and canvas are not in this
+  account's menu.
 - The saved list drops a conversation you deleted in ChatGPT as soon as the
   first page of the list is read again.
 - `a` (or `:attach PATH...`) attaches files to the next message; Tab
