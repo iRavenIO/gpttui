@@ -506,3 +506,43 @@ func TestShowLook(t *testing.T) {
 	m.talk.frame = 3
 	fmt.Println(m.View())
 }
+
+func TestTallAnswerScrollsWithJK(t *testing.T) {
+	b := newFull(1)
+	m, _, _ := newTest(t, b)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
+	keys(m, "enter", "l")
+	var long []string
+	for i := 0; i < 60; i++ {
+		long = append(long, fmt.Sprintf("line %d", i))
+	}
+	m.thread.Messages = []Message{{Role: "user", Text: "q"}, {Role: "assistant", Text: strings.Join(long, "\n\n")}}
+	m.msgSel, m.reveal, m.follow = 1, true, false
+	m.View()
+	if m.selLast < m.scroll+m.selArea {
+		t.Fatal("the answer should be taller than the screen")
+	}
+	top := m.scroll
+	keys(m, "j", "j", "j")
+	m.View()
+	if m.msgSel != 1 || m.scroll != top+3 {
+		t.Fatalf("j scrolls inside the answer: sel %d scroll %d (was %d)", m.msgSel, m.scroll, top)
+	}
+	keys(m, "k", "k", "k")
+	m.View()
+	if m.msgSel != 1 || m.scroll != top {
+		t.Fatalf("k scrolls back: sel %d scroll %d", m.msgSel, m.scroll)
+	}
+	// at its start, k moves on to the previous message
+	keys(m, "k")
+	m.View()
+	if m.msgSel != 0 {
+		t.Fatalf("k at the start selects the previous message, got %d", m.msgSel)
+	}
+	// at its end, j would move to the next one
+	keys(m, "G")
+	m.View()
+	if m.msgSel != 1 || m.scroll+m.selArea < m.selLast {
+		t.Fatalf("G shows the end: sel %d", m.msgSel)
+	}
+}

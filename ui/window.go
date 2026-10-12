@@ -89,6 +89,9 @@ type window struct {
 	scroll    int  // first line of the chat shown
 	follow    bool // keep the end in view (while an answer streams)
 	reveal    bool // bring the selected message into view
+	selFirst  int  // first and last chat line of the selected message, and the rows shown, as last drawn
+	selLast   int
+	selArea   int
 
 	// the page, and the answer being streamed
 	busy    pageState // what holds the page now
@@ -221,6 +224,8 @@ func newWindow(b Backend, opts Options, theme palette, mode tk.ColorMode) *windo
 		md:         newRenderer(mode, theme.Dark),
 		ta:         ta,
 		msgSel:     -1,
+		selFirst:   -1,
+		selLast:    -1,
 		follow:     true,
 		model:      opts.Model,
 		voice:      opts.Voice,

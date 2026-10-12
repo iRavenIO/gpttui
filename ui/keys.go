@@ -111,6 +111,10 @@ func (m *window) composerKey(k tea.KeyMsg) tea.Cmd {
 		return nil
 	case "ctrl+d":
 		return m.dictate()
+	case "pgup":
+		return m.page(-1)
+	case "pgdown":
+		return m.page(1)
 	case "ctrl+c":
 		switch {
 		case m.streaming():
@@ -294,6 +298,11 @@ func (m *window) move(d int) tea.Cmd {
 	}
 	if m.msgSel < 0 {
 		m.msgSel = n - 1
+	} else if m.selLast >= 0 && ((d > 0 && m.selLast >= m.scroll+m.selArea) || (d < 0 && m.selFirst-1 < m.scroll)) {
+		// the selected message runs past the screen: scroll through it
+		// line by line before moving on to the next one
+		m.scrollChat(d)
+		return nil
 	} else {
 		m.msgSel = max(0, min(n-1, m.msgSel+d))
 	}

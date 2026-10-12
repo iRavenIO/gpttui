@@ -499,6 +499,17 @@ func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
 	}
 	lines := m.layout(iw)
 	maxScroll := m.settleScroll(lines, area)
+	m.selFirst, m.selLast, m.selArea = -1, -1, area
+	if m.msgSel >= 0 {
+		for i, l := range lines {
+			if l.msg == m.msgSel {
+				if m.selFirst < 0 {
+					m.selFirst = i
+				}
+				m.selLast = i
+			}
+		}
+	}
 	for row := 0; row < area && m.scroll+row < len(lines); row++ {
 		l := lines[m.scroll+row]
 		ly := top + row
@@ -753,7 +764,7 @@ func (m *window) drawStatus(cv *tk.Canvas) {
 func helpLines() [][2]string {
 	out := [][2]string{
 		{"#", "Moving"},
-		{"j k  ↓ ↑", "next or previous conversation, or message"},
+		{"j k  ↓ ↑", "next or previous conversation, or message (a tall answer scrolls line by line first)"},
 		{"gg  G", "first or last; G also follows a streaming answer again"},
 		{"ctrl-d ctrl-u", "half a page down or up (also pgdn pgup)"},
 		{"ctrl-e ctrl-y", "scroll the chat one line"},
