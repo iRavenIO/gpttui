@@ -55,6 +55,14 @@ click them too.
   ("Make a public link anyone can open? y/n"), then copies the link.
   `:unshare` removes the last link made in the window. Temporary chats
   cannot be shared.
+- `p` (or `:pin`) pins the selected conversation, or the open one, as many
+  as you like. ChatGPT limits its own pins, so these are kept by gpttui in
+  `~/.local/share/gpttui/pins.json` and sort to the top with a ◆. `e` (or
+  `:rename TITLE`) edits the title on the command line and saves it in your
+  ChatGPT account. `D` (or `:delete`) deletes the conversation from your
+  account and asks first.
+- The saved list drops a conversation you deleted in ChatGPT as soon as the
+  first page of the list is read again.
 - `a` (or `:attach PATH...`) attaches files to the next message; Tab
   completes paths and `~` works. Each file shows as a chip above the
   message box (`name · size ✕`): click the ✕, press Backspace in an empty

@@ -36,13 +36,38 @@ func TestSaveLoad(t *testing.T) {
 }
 
 func TestMergeTop(t *testing.T) {
-	old := []Item{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}}
-	got := MergeTop(old, []Item{{ID: "x"}, {ID: "c"}})
-	var ids []string
-	for _, it := range got {
-		ids = append(ids, it.ID)
+	t0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	at := func(d int) time.Time { return t0.Add(time.Duration(d) * time.Hour) }
+	ids := func(items []Item) []string {
+		var out []string
+		for _, it := range items {
+			out = append(out, it.ID)
+		}
+		return out
 	}
-	if !reflect.DeepEqual(ids, []string{"x", "c", "d"}) {
-		t.Fatalf("%v", ids)
+	old := []Item{{ID: "a", Updated: at(9)}, {ID: "b", Updated: at(8)}, {ID: "c", Updated: at(6)}, {ID: "d", Updated: at(1)}}
+	page := []Item{{ID: "x", Updated: at(10)}, {ID: "c", Updated: at(6)}}
+	// full page: a and b are newer than c yet missing, so deleted; d is
+	// older than the page reaches and stays
+	if got := ids(MergeTop(old, page, true)); !reflect.DeepEqual(got, []string{"x", "c", "d"}) {
+		t.Fatalf("full: %v", got)
+	}
+	// a page that is not full is the whole list
+	if got := ids(MergeTop(old, page, false)); !reflect.DeepEqual(got, []string{"x", "c"}) {
+		t.Fatalf("not full: %v", got)
+	}
+}
+
+func TestPins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pins.json")
+	if len(LoadPins(path)) != 0 {
+		t.Fatal("missing file should be no pins")
+	}
+	if err := SavePins(path, map[string]bool{"b": true, "a": true, "c": false}); err != nil {
+		t.Fatal(err)
+	}
+	got := LoadPins(path)
+	if len(got) != 2 || !got["a"] || !got["b"] {
+		t.Fatalf("%v", got)
 	}
 }

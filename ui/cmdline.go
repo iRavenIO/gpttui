@@ -19,6 +19,9 @@ var commands = []struct{ name, args, help string }{
 	{"new", "", "a new chat (also n)"},
 	{"temp", "", "a new temporary chat, not saved in your history (also t)"},
 	{"open", "TITLE", "open the conversation with this title (tab completes)"},
+	{"rename", "TITLE", "give the selected (or open) conversation a new title in ChatGPT (also e on the list)"},
+	{"pin", "", "pin or unpin the selected (or open) conversation; no limit (also p)"},
+	{"delete", "", "delete the selected (or open) conversation from your ChatGPT account; asks first (also D)"},
 	{"model", "[SLUG]", "use this model for new chats; alone, list them"},
 	{"voice", "[NAME]", "the voice for reading aloud; alone, show it"},
 	{"copy", "[N]", "copy the selected answer, or its code block N (also y, Ny)"},
@@ -58,7 +61,7 @@ func (m *window) cmdlineKey(k tea.KeyMsg) tea.Cmd {
 		m.popup = popNone
 		return m.execute(line)
 	case cmdline.Closed:
-		m.popup = popNone
+		m.popup, m.renameID = popNone, ""
 	}
 	return nil
 }
@@ -160,6 +163,8 @@ func resolveCommand(name string) string {
 		return "temp"
 	case "o", "e":
 		return "open"
+	case "de":
+		return "detach" // delete is spelled out
 	case "y":
 		return "copy"
 	}
@@ -229,6 +234,12 @@ func (m *window) execute(line string) tea.Cmd {
 			return m.open(c.ID)
 		}
 		return m.say(fmt.Sprintf("No conversation named %q among the loaded ones", title), true)
+	case "rename":
+		return m.rename(p.rest)
+	case "pin":
+		return m.togglePin()
+	case "delete":
+		return m.deleteChat()
 	case "model":
 		if len(p.args) == 0 {
 			return m.setModel("")

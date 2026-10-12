@@ -62,6 +62,7 @@ func runWindow() error {
 		Voice:       cfg["voice"],
 		HistoryPath: filepath.Join(engine.DataDir(), "cmd_history"),
 		CachePath:   cachePath(),
+		PinPath:     filepath.Join(engine.DataDir(), "pins.json"),
 		PasteAsFile: pasteAsFile(cfg),
 		PasteDir:    filepath.Join(engine.DataDir(), "paste"),
 		Images:      cfg["images"],
@@ -262,3 +263,9 @@ func (b backend) VoiceStart() (<-chan ui.VoiceEvent, error) {
 func (b backend) VoiceMute(muted bool) error { return uiErr(b.e.VoiceMute(muted)) }
 
 func (b backend) VoiceEnd() error { return uiErr(b.e.VoiceEnd()) }
+
+// Rename sets a conversation's title (ui.Manager).
+func (b backend) Rename(id, title string) error { return uiErr(b.e.Rename(id, title)) }
+
+// Delete deletes a conversation from the account (ui.Manager).
+func (b backend) Delete(id string) error { return uiErr(b.e.Delete(id)) }

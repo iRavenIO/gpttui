@@ -92,13 +92,36 @@ func (e *Engine) Unshare(shareID string) error {
 	return err
 }
 
-// hideConversation deletes a conversation the way the page does (it is
-// hidden, not erased). Only tests use it, for what they created.
-func (e *Engine) hideConversation(id string) error {
+// Delete deletes a conversation the way the page does: it is hidden from
+// the account's history.
+func (e *Engine) Delete(id string) error {
 	if err := CheckID("conversation", id); err != nil {
 		return err
 	}
 	_, err := e.call("request", 30*time.Second, "PATCH", "/backend-api/conversation/"+url.PathEscape(id), `{"is_visible":false}`)
+	return err
+}
+
+// hideConversation is Delete, for the tests that clean up what they made.
+func (e *Engine) hideConversation(id string) error { return e.Delete(id) }
+
+// renameRequest is the body of PATCH /backend-api/conversation/ID that
+// sets the title.
+func renameRequest(title string) string {
+	b, _ := json.Marshal(map[string]any{"title": title})
+	return string(b)
+}
+
+// Rename sets the conversation's title, as the page's own rename does.
+func (e *Engine) Rename(id, title string) error {
+	if err := CheckID("conversation", id); err != nil {
+		return err
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return errors.New("a title cannot be empty")
+	}
+	_, err := e.call("request", 30*time.Second, "PATCH", "/backend-api/conversation/"+url.PathEscape(id), renameRequest(title))
 	return err
 }
 

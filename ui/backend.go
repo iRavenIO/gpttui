@@ -90,6 +90,7 @@ type Options struct {
 	Model       string          // the model shown in the status line at start
 	HistoryPath string          // the ":" line's history ("" keeps none)
 	CachePath   string          // the list saved on disk ("" keeps none)
+	PinPath     string          // the chats pinned in gpttui, saved on disk ("" keeps none)
 	PasteAsFile int             // a paste longer than this many characters becomes a file (0: never)
 	PasteDir    string          // where pasted files are written ("" uses the system's temporary folder)
 	Images      string          // "off" draws no pictures and fetches none; else on
@@ -105,6 +106,13 @@ type Options struct {
 type Sharer interface {
 	Share(conversationID string) (url, shareID string, err error)
 	Unshare(shareID string) error
+}
+
+// Manager is optional: a Backend that can rename and delete conversations
+// in the account implements it (":rename", ":delete").
+type Manager interface {
+	Rename(conversationID, title string) error
+	Delete(conversationID string) error
 }
 
 // Imager is optional: a Backend that can fetch the pictures ChatGPT

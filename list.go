@@ -67,7 +67,7 @@ func cliList(path string, now time.Time, fetch func(func(lister) error) error) (
 	}
 	more := len(page) >= cliListSize
 	if cacheErr == nil {
-		items = listcache.MergeTop(cached.Items, items)
+		items = listcache.MergeTop(cached.Items, items, len(page) >= cliListSize)
 		more = more || (len(cached.Items) > len(page) && cached.More)
 	}
 	if err := listcache.Save(path, listcache.File{Fetched: now, More: more, Items: items}); err != nil {

@@ -221,7 +221,7 @@ func (m *window) drawList(cv *tk.Canvas, x, y, w, h int) {
 		date := dateLabel(c.Updated)
 		dw := runewidth.StringWidth(date)
 		tx := x + 1
-		if c.Pinned {
+		if m.isPinned(c) {
 			pin := tk.Style{FG: m.theme.Orange(), BG: st.BG}
 			if i == m.listSel && m.focus == paneList {
 				pin.FG = st.FG
@@ -731,6 +731,9 @@ func helpLines() [][2]string {
 		{"h l  tab", "the conversations or the chat; tab goes on to the composer"},
 		{"enter", "open the conversation; in the chat, write"},
 		{"#", "Chats"},
+		{"p", "pin or unpin the conversation (no limit; kept by gpttui, pinned ones go first)"},
+		{"e", "rename the conversation: edit its title on the command line, enter saves it in ChatGPT"},
+		{"D", "delete the conversation from your ChatGPT account: asks first"},
 		{"n", "new chat"},
 		{"t", "new temporary chat (not saved in your history)"},
 		{"/", "filter the conversations by title; enter opens, esc clears"},

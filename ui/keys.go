@@ -237,6 +237,12 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 		m.focusComposer()
 	case "n":
 		return m.newChat(false)
+	case "p":
+		return m.togglePin()
+	case "e":
+		return m.startRename()
+	case "D":
+		return m.deleteChat()
 	case "t":
 		return m.newChat(true)
 	case "y":

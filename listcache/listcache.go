@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 )
 
@@ -80,20 +81,90 @@ func Save(path string, f File) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// MergeTop puts a freshly read first page in front of what was known: the
-// page replaces the top, older items it does not hold stay after it.
-func MergeTop(old, page []Item) []Item {
-	seen := map[string]bool{}
-	out := append([]Item{}, page...)
-	for _, it := range page {
-		seen[it.ID] = true
+// Merge puts a freshly read first page in front of what was known. A full
+// page says there may be more, so older items it does not reach stay; an
+// item that is newer than the page's oldest entry yet missing from it is
+// gone from ChatGPT (deleted there) and is dropped. A page that is not
+// full is the whole list.
+func Merge[T any](old, page []T, id func(T) string, updated func(T) time.Time, full bool) []T {
+	out := append([]T{}, page...)
+	if !full {
+		return out
 	}
-	if len(old) > len(page) {
-		for _, it := range old[len(page):] {
-			if !seen[it.ID] {
-				out = append(out, it)
-			}
+	seen := map[string]bool{}
+	var oldest time.Time
+	for _, it := range page {
+		seen[id(it)] = true
+		if u := updated(it); !u.IsZero() && (oldest.IsZero() || u.Before(oldest)) {
+			oldest = u
 		}
 	}
+	for _, it := range old {
+		if seen[id(it)] {
+			continue
+		}
+		if u := updated(it); !oldest.IsZero() && !u.IsZero() && !u.Before(oldest) {
+			continue // inside the page's range, not in it: deleted
+		}
+		out = append(out, it)
+	}
 	return out
+}
+
+// MergeTop is Merge for the saved items.
+func MergeTop(old, page []Item, full bool) []Item {
+	return Merge(old, page, func(it Item) string { return it.ID }, func(it Item) time.Time { return it.Updated }, full)
+}
+
+// LoadPins reads the ids pinned in gpttui itself; ChatGPT limits its own
+// pins, these have no limit. A missing file is no pins.
+func LoadPins(path string) map[string]bool {
+	pins := map[string]bool{}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return pins
+	}
+	var ids []string
+	if json.Unmarshal(b, &ids) != nil {
+		return pins
+	}
+	for _, id := range ids {
+		pins[id] = true
+	}
+	return pins
+}
+
+// SavePins writes the pinned ids (sorted) in one step.
+func SavePins(path string, pins map[string]bool) error {
+	ids := []string{}
+	for id, on := range pins {
+		if on {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	b, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".pins-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }

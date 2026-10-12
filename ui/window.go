@@ -3,7 +3,6 @@ package ui
 import (
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -140,7 +139,9 @@ type window struct {
 	imgBusy    bool // a picture is being fetched
 	retryArmed bool // a timer waits to fetch a failed picture again
 
-	lastShare    string // the share id of the last link made here
+	lastShare    string          // the share id of the last link made here
+	pins         map[string]bool // chats pinned in gpttui itself
+	renameID     string          // the chat the ":rename" typed by the key is for
 	dictStarting bool
 	dictStopping bool
 	talk         talk
@@ -353,7 +354,7 @@ func (m *window) loadCache() {
 	for _, it := range f.Items {
 		m.convs = append(m.convs, Conversation{ID: it.ID, Title: it.Title, Updated: it.Updated, Pinned: it.Pinned})
 	}
-	sort.SliceStable(m.convs, func(i, j int) bool { return m.convs[i].Pinned && !m.convs[j].Pinned })
+	m.sortConvs()
 	m.more, m.fetched = f.More, f.Fetched
 	if now := m.now(); f.Fetched.Before(now) {
 		m.listAt = f.Fetched
@@ -378,6 +379,7 @@ func (m *window) saveCache() {
 
 func (m *window) Init() tea.Cmd {
 	b := m.b
+	m.loadPins()
 	m.loadCache()
 	return tea.Batch(
 		m.requestList(true),
@@ -532,6 +534,10 @@ func (m *window) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.say("Model: "+msg.slug, false)
 	case speechMsg:
 		return m, m.speechUpdate(msg)
+	case renamedMsg:
+		return m, m.renamed(msg)
+	case deletedMsg:
+		return m, m.deleted(msg)
 	case shareMsg:
 		return m, m.shared(msg)
 	case unshareMsg:
@@ -601,7 +607,7 @@ func (m *window) touched(id, title string) tea.Cmd {
 			c.Title = title
 		}
 		m.convs = append([]Conversation{c}, m.convs...)
-		sort.SliceStable(m.convs, func(i, j int) bool { return m.convs[i].Pinned && !m.convs[j].Pinned })
+		m.sortConvs()
 	})
 	m.saveCache()
 	return m.needTitle(id)
@@ -703,19 +709,10 @@ func (m *window) keepSelection(change func()) {
 
 func (m *window) merge(offset int, items []Conversation) {
 	if offset == 0 {
-		rest := []Conversation{}
-		if len(m.convs) > len(items) {
-			seen := map[string]bool{}
-			for _, c := range items {
-				seen[c.ID] = true
-			}
-			for _, c := range m.convs[len(items):] {
-				if !seen[c.ID] {
-					rest = append(rest, c)
-				}
-			}
-		}
-		m.convs = append(append([]Conversation{}, items...), rest...)
+		m.convs = listcache.Merge(m.convs, items,
+			func(c Conversation) string { return c.ID },
+			func(c Conversation) time.Time { return c.Updated },
+			len(items) >= pageSize)
 	} else {
 		seen := map[string]bool{}
 		for _, c := range m.convs {
@@ -727,7 +724,7 @@ func (m *window) merge(offset int, items []Conversation) {
 			}
 		}
 	}
-	sort.SliceStable(m.convs, func(i, j int) bool { return m.convs[i].Pinned && !m.convs[j].Pinned })
+	m.sortConvs()
 }
 
 // visible are the indexes of the conversations the filter lets through.
