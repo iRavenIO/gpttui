@@ -46,6 +46,18 @@ window.__gpt={
   conversation:async(id)=>(await api('/backend-api/conversation/'+encodeURIComponent(id))).text(),
   models:async()=>(await api('/backend-api/models')).text(),
   request:async(method,path,body)=>(await api(path,method,body)).text(),
+  image:async(id)=>{
+    if(!/^file[-_][A-Za-z0-9]+$/.test(id))throw new Error('not a ChatGPT file id');
+    const j=await (await api('/backend-api/files/download/'+id)).json();
+    if(!j||typeof j.download_url!=='string')throw new Error('ChatGPT gave no address for the image');
+    const u=new URL(j.download_url,location.href);
+    if(u.origin!==location.origin)throw new Error('refused image address');
+    const r=await fetch(u,{credentials:'include'});
+    if(!r.ok)throw new Error('ChatGPT answered HTTP '+r.status+' for the image');
+    const b=new Uint8Array(await r.arrayBuffer());let s='';
+    for(let i=0;i<b.length;i+=32768)s+=String.fromCharCode.apply(null,b.subarray(i,i+32768));
+    return btoa(s);
+  },
   synthesize:async(cid,mid,voice)=>{
     const r=await api('/backend-api/synthesize?message_id='+encodeURIComponent(mid)+'&conversation_id='+encodeURIComponent(cid)+(voice?'&voice='+encodeURIComponent(voice):'')+'&format=aac');
     const b=new Uint8Array(await r.arrayBuffer());let s='';

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gitlab.com/koushamad/gpttui/stream"
 )
 
 // parseTime reads the two shapes ChatGPT uses: unix seconds (number) and an
@@ -61,34 +63,51 @@ func parseConversations(body string) ([]Conversation, error) {
 }
 
 // parseThread walks from current_node up through parent and keeps the
-// visible user and assistant text messages, oldest first.
+// visible user and assistant messages, oldest first. A message with only
+// files or pictures is kept. Pictures that tools made (charts) go to the
+// next visible assistant message; with none after them they become an
+// assistant message of their own.
 func parseThread(id, body string) (Thread, error) {
+	type wireMessage struct {
+		ID         string          `json:"id"`
+		CreateTime json.RawMessage `json:"create_time"`
+		Author     struct {
+			Role string `json:"role"`
+		} `json:"author"`
+		Content struct {
+			Type  string            `json:"content_type"`
+			Parts []json.RawMessage `json:"parts"`
+		} `json:"content"`
+		Metadata struct {
+			Hidden      bool `json:"is_visually_hidden_from_conversation"`
+			Attachments []struct {
+				Name string  `json:"name"`
+				Mime string  `json:"mime_type"`
+				Size float64 `json:"size"`
+			} `json:"attachments"`
+			Result struct {
+				Messages []struct {
+					Type   string  `json:"message_type"`
+					URL    string  `json:"image_url"`
+					Width  float64 `json:"width"`
+					Height float64 `json:"height"`
+				} `json:"messages"`
+			} `json:"aggregate_result"`
+		} `json:"metadata"`
+	}
 	var doc struct {
 		Title       string `json:"title"`
 		Model       string `json:"default_model_slug"`
 		CurrentNode string `json:"current_node"`
 		Mapping     map[string]struct {
-			Parent  string `json:"parent"`
-			Message *struct {
-				ID         string          `json:"id"`
-				CreateTime json.RawMessage `json:"create_time"`
-				Author     struct {
-					Role string `json:"role"`
-				} `json:"author"`
-				Content struct {
-					Type  string            `json:"content_type"`
-					Parts []json.RawMessage `json:"parts"`
-				} `json:"content"`
-				Metadata struct {
-					Hidden bool `json:"is_visually_hidden_from_conversation"`
-				} `json:"metadata"`
-			} `json:"message"`
+			Parent  string       `json:"parent"`
+			Message *wireMessage `json:"message"`
 		} `json:"mapping"`
 	}
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
 		return Thread{}, err
 	}
-	th := Thread{ID: id, Title: doc.Title, Model: doc.Model}
+	var chain []*wireMessage // newest first
 	seen := map[string]bool{}
 	for node := doc.CurrentNode; node != "" && !seen[node]; {
 		seen[node] = true
@@ -96,24 +115,108 @@ func parseThread(id, body string) (Thread, error) {
 		if !ok {
 			break
 		}
-		if m := n.Message; m != nil && !m.Metadata.Hidden && (m.Content.Type == "text" || m.Content.Type == "multimodal_text") &&
-			(m.Author.Role == "user" || m.Author.Role == "assistant") {
-			var parts []string
-			for _, p := range m.Content.Parts {
-				if s := partText(p); s != "" {
-					parts = append(parts, s)
-				}
-			}
-			if text := strings.Join(parts, "\n"); text != "" {
-				th.Messages = append(th.Messages, Message{ID: m.ID, Role: m.Author.Role, Text: text, Created: parseTime(m.CreateTime)})
-			}
+		if n.Message != nil {
+			chain = append(chain, n.Message)
 		}
 		node = n.Parent
 	}
-	for i, j := 0, len(th.Messages)-1; i < j; i, j = i+1, j-1 {
-		th.Messages[i], th.Messages[j] = th.Messages[j], th.Messages[i]
+
+	th := Thread{ID: id, Title: doc.Title, Model: doc.Model}
+	var (
+		pending    []Image
+		pendingMsg *wireMessage // the first tool message that made pending
+	)
+	flush := func() {
+		if len(pending) > 0 {
+			th.Messages = append(th.Messages, Message{ID: pendingMsg.ID, Role: "assistant", Created: parseTime(pendingMsg.CreateTime), Images: pending})
+		}
+		pending, pendingMsg = nil, nil
 	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		m := chain[i]
+		if m.Metadata.Hidden {
+			continue
+		}
+		role := m.Author.Role
+		if role == "tool" {
+			for _, x := range m.Metadata.Result.Messages {
+				if x.Type != "image" {
+					continue
+				}
+				if fid := stream.FileID(x.URL); fid != "" {
+					if pendingMsg == nil {
+						pendingMsg = m
+					}
+					pending = addImage(pending, Image{FileID: fid, W: int(x.Width), H: int(x.Height)})
+				}
+			}
+			continue
+		}
+		if (m.Content.Type != "text" && m.Content.Type != "multimodal_text") || (role != "user" && role != "assistant") {
+			continue
+		}
+		var parts []string
+		var images []Image
+		for _, p := range m.Content.Parts {
+			if s := partText(p); s != "" {
+				parts = append(parts, s)
+			}
+			if im, ok := partImage(p); ok {
+				images = addImage(images, im)
+			}
+		}
+		var files []Attachment
+		if role == "user" {
+			for _, a := range m.Metadata.Attachments {
+				files = append(files, Attachment{Name: a.Name, Mime: a.Mime, Size: int64(a.Size)})
+			}
+		}
+		text := strings.Join(parts, "\n")
+		if text == "" && len(files) == 0 && len(images) == 0 {
+			continue
+		}
+		if role == "assistant" {
+			// tool pictures first, then the ones the message holds itself
+			merged := append([]Image(nil), pending...)
+			for _, im := range images {
+				merged = addImage(merged, im)
+			}
+			images = merged
+			pending, pendingMsg = nil, nil
+		} else {
+			flush()
+		}
+		th.Messages = append(th.Messages, Message{ID: m.ID, Role: role, Text: text, Created: parseTime(m.CreateTime), Attachments: files, Images: images})
+	}
+	flush()
 	return th, nil
+}
+
+func addImage(list []Image, im Image) []Image {
+	for _, o := range list {
+		if o.FileID == im.FileID {
+			return list
+		}
+	}
+	return append(list, im)
+}
+
+// partImage is an image_asset_pointer part.
+func partImage(raw json.RawMessage) (Image, bool) {
+	var p struct {
+		Type    string  `json:"content_type"`
+		Pointer string  `json:"asset_pointer"`
+		Width   float64 `json:"width"`
+		Height  float64 `json:"height"`
+	}
+	if json.Unmarshal(raw, &p) != nil || p.Type != "image_asset_pointer" {
+		return Image{}, false
+	}
+	id := stream.FileID(p.Pointer)
+	if id == "" {
+		return Image{}, false
+	}
+	return Image{FileID: id, W: int(p.Width), H: int(p.Height)}, true
 }
 
 // partText is a text part: a plain string, or the transcript of a voice mode

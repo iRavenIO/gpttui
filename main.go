@@ -21,8 +21,8 @@ const usage = `gpttui: ChatGPT in the terminal
   gpttui                   the window
   gpttui login             sign in once (a window opens and closes itself once you are in)
   gpttui setup [--update]  get the browser engine now (done by itself on the first run)
-  gpttui ask [--temp] [--chat ID] TEXT
-                           send TEXT and print the answer as it arrives
+  gpttui ask [--temp] [--chat ID] [--file PATH]... TEXT
+                           send TEXT (and the files) and print the answer as it arrives
   gpttui list [--json]     conversations, newest first (saved list if read < 1 min ago)
   gpttui show ID [--json]  one conversation
   gpttui models [--json]   the models this account can use
@@ -188,14 +188,25 @@ func signedIn(e *engine.Engine) error {
 	return nil
 }
 
+// fileList is a flag that can be given more than once.
+type fileList []string
+
+func (f *fileList) String() string     { return strings.Join(*f, ",") }
+func (f *fileList) Set(v string) error { *f = append(*f, v); return nil }
+
 func ask(args []string) {
 	fs := flag.NewFlagSet("ask", flag.ExitOnError)
 	temp := fs.Bool("temp", false, "use a temporary chat (not kept in the history)")
 	chat := fs.String("chat", "", "continue this conversation")
+	var files fileList
+	fs.Var(&files, "file", "attach this file (repeatable)")
 	fs.Parse(args)
 	text := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	if text == "" {
-		fail(errors.New("nothing to ask: gpttui ask TEXT"))
+	if text == "" && len(files) == 0 {
+		fail(errors.New("nothing to ask: gpttui ask [--file PATH] TEXT"))
+	}
+	if err := engine.CheckFiles(files); err != nil {
+		fail(err)
 	}
 	withEngine(func(e *engine.Engine) error {
 		if *chat != "" {
@@ -205,7 +216,7 @@ func ask(args []string) {
 		} else if err := e.New(*temp); err != nil {
 			return err
 		}
-		events, err := e.Send(text)
+		events, err := e.Send(text, files)
 		if err != nil {
 			return err
 		}

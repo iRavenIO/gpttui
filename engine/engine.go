@@ -29,7 +29,18 @@ type Conversation struct {
 type Message struct {
 	ID, Role, Text string // Role: "user" | "assistant"
 	Created        time.Time
+	Attachments    []Attachment // files sent with a user message
+	Images         []Image      // pictures shown with the message (charts)
 }
+
+// Attachment is a file on a user message.
+type Attachment struct {
+	Name, Mime string
+	Size       int64
+}
+
+// Image is a picture held by ChatGPT's file store.
+type Image = stream.Image
 
 type Thread struct {
 	ID, Title string
@@ -44,8 +55,9 @@ type Event struct {
 	Kind           string // "start" | "delta" | "done" | "error"
 	ConversationID string
 	MessageID      string
-	Text           string // full answer text so far (not just the new piece)
-	Title          string // the new chat's title, on "done" when the stream named it
+	Text           string  // full answer text so far (not just the new piece)
+	Title          string  // the new chat's title, on "done" when the stream named it
+	Images         []Image // every image of this answer so far
 	Err            error
 }
 
@@ -633,11 +645,16 @@ func (e *Engine) onEvent(method string, params json.RawMessage) {
 	}
 }
 
-// Send types the text into the composer, clicks Send and streams the answer.
-// The page stays held until the answer ends.
-func (e *Engine) Send(text string) (<-chan Event, error) {
-	if strings.TrimSpace(text) == "" {
+// Send attaches the files (local paths) to the composer, types the text,
+// clicks Send and streams the answer. The text may be empty when there are
+// files. The page stays held until the answer ends.
+func (e *Engine) Send(text string, files []string) (<-chan Event, error) {
+	if strings.TrimSpace(text) == "" && len(files) == 0 {
 		return nil, errors.New("nothing to send")
+	}
+	paths, err := checkFiles(files)
+	if err != nil {
+		return nil, err
 	}
 	if !e.page.TryLock() {
 		return nil, ErrBusy
@@ -652,7 +669,7 @@ func (e *Engine) Send(text string) (<-chan Event, error) {
 		e.mu.Unlock()
 		e.page.Unlock()
 	}
-	if err := e.submit(text); err != nil {
+	if err := e.submit(text, paths); err != nil {
 		release()
 		return nil, err
 	}
@@ -672,7 +689,12 @@ func (e *Engine) Send(text string) (<-chan Event, error) {
 	return out, nil
 }
 
-func (e *Engine) submit(text string) error {
+func (e *Engine) submit(text string, files []string) error {
+	if len(files) > 0 {
+		if err := e.attach(files); err != nil {
+			return err
+		}
+	}
 	raw, err := e.c.eval(focusJS, 5*time.Second)
 	if err != nil {
 		return err
@@ -680,8 +702,10 @@ func (e *Engine) submit(text string) error {
 	if string(raw) != "true" {
 		return errors.New("could not find the ChatGPT message box")
 	}
-	if _, err := e.c.call("Input.insertText", map[string]any{"text": text}, 10*time.Second); err != nil {
-		return err
+	if text != "" {
+		if _, err := e.c.call("Input.insertText", map[string]any{"text": text}, 10*time.Second); err != nil {
+			return err
+		}
 	}
 	// The Send button enables a moment after the text lands.
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
@@ -731,12 +755,13 @@ func (p pump) run(out chan<- Event) {
 		msgID   string
 		text    string
 		title   string
+		images  []Image
 		started bool
 		stopped = p.stopped
 		grace   <-chan time.Time
 	)
 	done := func() {
-		emit(Event{Kind: "done", ConversationID: convID, MessageID: msgID, Text: text, Title: title}, true)
+		emit(Event{Kind: "done", ConversationID: convID, MessageID: msgID, Text: text, Title: title, Images: images}, true)
 	}
 	fail := func(msg string) { emit(Event{Kind: "error", Err: errors.New(msg)}, true) }
 
@@ -789,13 +814,19 @@ func (p pump) run(out chan<- Event) {
 					if u.Title != "" {
 						title = u.Title
 					}
-					if u.Text != "" && u.Text != text {
-						text = u.Text
+					newImages := len(u.Images) != len(images)
+					if newImages {
+						images = u.Images
+					}
+					if (u.Text != "" && u.Text != text) || newImages {
+						if u.Text != "" {
+							text = u.Text
+						}
 						kind := "delta"
 						if !started {
 							started, kind = true, "start"
 						}
-						emit(Event{Kind: kind, ConversationID: convID, MessageID: msgID, Text: text}, false)
+						emit(Event{Kind: kind, ConversationID: convID, MessageID: msgID, Text: text, Images: images}, false)
 					}
 					if u.Done {
 						done()
@@ -809,7 +840,7 @@ func (p pump) run(out chan<- Event) {
 				switch {
 				case status != 200:
 					fail(refusal(status))
-				case text != "" || grace != nil:
+				case text != "" || len(images) > 0 || grace != nil:
 					done()
 				case m.E != "":
 					fail("ChatGPT broke the answer off before any text (" + m.E + ")")

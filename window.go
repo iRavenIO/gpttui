@@ -135,7 +135,10 @@ func (b backend) Open(id string) (ui.Thread, error) {
 	t, err := b.e.Open(id)
 	ms := make([]ui.Message, len(t.Messages))
 	for i, m := range t.Messages {
-		ms[i] = ui.Message{ID: m.ID, Role: m.Role, Text: m.Text, Created: m.Created}
+		ms[i] = ui.Message{ID: m.ID, Role: m.Role, Text: m.Text, Created: m.Created, Images: uiImages(m.Images)}
+		for _, a := range m.Attachments {
+			ms[i].Attachments = append(ms[i].Attachments, ui.Attachment(a))
+		}
 	}
 	return ui.Thread{ID: t.ID, Title: t.Title, Model: t.Model, Messages: ms}, uiErr(err)
 }
@@ -143,10 +146,7 @@ func (b backend) Open(id string) (ui.Thread, error) {
 func (b backend) New(temporary bool) error { return uiErr(b.e.New(temporary)) }
 
 func (b backend) Send(text string, files []string) (<-chan ui.Event, error) {
-	if len(files) > 0 {
-		return nil, errors.New("attaching files is not ready yet")
-	}
-	in, err := b.e.Send(text)
+	in, err := b.e.Send(text, files)
 	if err != nil {
 		return nil, uiErr(err)
 	}
@@ -154,10 +154,24 @@ func (b backend) Send(text string, files []string) (<-chan ui.Event, error) {
 	go func() {
 		defer close(out)
 		for ev := range in {
-			out <- ui.Event{Kind: ev.Kind, ConversationID: ev.ConversationID, MessageID: ev.MessageID, Text: ev.Text, Title: ev.Title, Err: ev.Err}
+			out <- ui.Event{Kind: ev.Kind, ConversationID: ev.ConversationID, MessageID: ev.MessageID, Text: ev.Text, Title: ev.Title, Images: uiImages(ev.Images), Err: ev.Err}
 		}
 	}()
 	return out, nil
+}
+
+func uiImages(ims []engine.Image) []ui.Image {
+	var out []ui.Image
+	for _, im := range ims {
+		out = append(out, ui.Image{FileID: im.FileID, W: im.W, H: im.H})
+	}
+	return out
+}
+
+// Image fetches a picture ChatGPT showed (ui.Imager).
+func (b backend) Image(fileID string) ([]byte, error) {
+	data, err := b.e.Image(fileID)
+	return data, uiErr(err)
 }
 
 func (b backend) Stop() error { return uiErr(b.e.Stop()) }

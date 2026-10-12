@@ -16,6 +16,15 @@ type Update struct {
 	// Title is the new chat's title, set once when the stream names it
 	// (event title_generation, sent before message_stream_complete).
 	Title string
+	// Images are every picture of this answer turn so far: charts made by
+	// tools and images the model made.
+	Images []Image
+}
+
+// Image is a picture held by ChatGPT's file store.
+type Image struct {
+	FileID string
+	W, H   int
 }
 
 // Decoder turns raw stream bytes into Updates. Not safe for concurrent use.
@@ -29,6 +38,9 @@ type Decoder struct {
 	emittedID   string
 	emittedText string
 	done        bool
+
+	images     []Image // pictures seen in this turn, once each
+	emittedImg int     // how many of them an Update already carried
 }
 
 type message struct {
@@ -126,7 +138,7 @@ func (d *Decoder) line(line string, out []Update) []Update {
 			return d.finish(out)
 		case "title_generation":
 			if t := strings.TrimSpace(env.Title); t != "" {
-				out = append(out, Update{ConversationID: d.convID, MessageID: d.emittedID, Text: d.emittedText, Title: t})
+				out = append(out, Update{ConversationID: d.convID, MessageID: d.emittedID, Text: d.emittedText, Title: t, Images: append([]Image(nil), d.images...)})
 			}
 		}
 		return out
@@ -153,10 +165,14 @@ func (d *Decoder) emit(out []Update, done bool) []Update {
 		id, text, changed = d.cur.id, d.cur.text, true
 		d.emittedID, d.emittedText = id, text
 	}
+	if len(d.images) != d.emittedImg {
+		changed = true
+		d.emittedImg = len(d.images)
+	}
 	if !changed && !done {
 		return out
 	}
-	return append(out, Update{ConversationID: d.convID, MessageID: id, Text: text, Done: done})
+	return append(out, Update{ConversationID: d.convID, MessageID: id, Text: text, Done: done, Images: append([]Image(nil), d.images...)})
 }
 
 func (d *Decoder) delta(env envelope) {
@@ -267,8 +283,74 @@ func (d *Decoder) apply(p, o string, v json.RawMessage) {
 		if json.Unmarshal(v, &b) == nil {
 			d.cur.hidden = b
 		}
+	default:
+		// Tool results and image parts can arrive as metadata or parts ops.
+		if strings.HasPrefix(p, "/message/metadata") || strings.HasPrefix(p, "/message/content/parts") {
+			d.scan(v)
+		}
 	}
-	// Every other path (metadata, citations, widgets) is irrelevant here.
+	// Every other path (citations, widgets) is irrelevant here.
+}
+
+// scan collects the pictures inside a JSON value of the current message:
+// tool images (image_url "sediment://...") and image_asset_pointer parts.
+func (d *Decoder) scan(v json.RawMessage) {
+	if d.cur.role != "tool" && d.cur.role != "assistant" {
+		return
+	}
+	var x any
+	if json.Unmarshal(v, &x) != nil {
+		return
+	}
+	d.walk(x)
+}
+
+func (d *Decoder) walk(x any) {
+	switch t := x.(type) {
+	case []any:
+		for _, e := range t {
+			d.walk(e)
+		}
+	case map[string]any:
+		ref, _ := t["image_url"].(string)
+		if ref == "" {
+			ref, _ = t["asset_pointer"].(string)
+		}
+		if id := FileID(ref); id != "" {
+			w, _ := t["width"].(float64)
+			h, _ := t["height"].(float64)
+			d.addImage(Image{FileID: id, W: int(w), H: int(h)})
+		}
+		for _, e := range t {
+			switch e.(type) {
+			case []any, map[string]any:
+				d.walk(e)
+			}
+		}
+	}
+}
+
+func (d *Decoder) addImage(im Image) {
+	for i, o := range d.images {
+		if o.FileID == im.FileID {
+			if o.W == 0 && o.H == 0 {
+				d.images[i] = im
+			}
+			return
+		}
+	}
+	d.images = append(d.images, im)
+}
+
+// FileID returns the file id of a "sediment://<id>" or "file-service://<id>"
+// reference, or "" for anything else.
+func FileID(ref string) string {
+	for _, p := range []string{"sediment://", "file-service://"} {
+		if id, ok := strings.CutPrefix(ref, p); ok {
+			return id
+		}
+	}
+	return ""
 }
 
 // start handles an object holding "message" and optionally "conversation_id".
@@ -309,6 +391,7 @@ func (d *Decoder) start(v json.RawMessage) {
 		}
 	}
 	d.cur = m
+	d.scan(v) // metadata and parts hold the pictures
 }
 
 func firstByte(b json.RawMessage) byte {

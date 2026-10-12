@@ -41,6 +41,13 @@ type fakePage struct {
 	hangClick    string        // this click is done but never answered
 	delayFetch   time.Duration // the conversation fetch takes this long
 	delayClear   time.Duration // clearing the composer takes this long
+	// attaching files
+	cdpCalls   []string // DOM and Input methods, in order
+	attached   []string // paths given to DOM.setFileInputFiles
+	attachedTo int      // the node they went to
+	uploadFail int      // the HTTP status an upload fails with
+	noUpload   bool     // the upload never finishes
+	inserted   []string // text given to Input.insertText
 }
 
 func newFakePage(t *testing.T) *fakePage {
@@ -133,10 +140,59 @@ func (f *fakePage) serve(ws *websocket.Conn) {
 			f.path = strings.TrimPrefix(p.URL, "https://chatgpt.com")
 			f.mu.Unlock()
 			f.send(ws, map[string]any{"id": m.ID, "result": map[string]any{"loaderId": "L"}})
+		case "DOM.getDocument", "DOM.querySelectorAll", "DOM.getAttributes", "DOM.setFileInputFiles", "Input.insertText":
+			f.send(ws, map[string]any{"id": m.ID, "result": f.dom(m.Method, m.Params)})
 		default:
 			f.send(ws, map[string]any{"id": m.ID, "result": map[string]any{}})
 		}
 	}
+}
+
+// dom answers the CDP calls that attach files. Three file inputs take
+// images (accept set), node 13 takes any file.
+func (f *fakePage) dom(method string, params json.RawMessage) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cdpCalls = append(f.cdpCalls, method)
+	switch method {
+	case "DOM.getDocument":
+		return map[string]any{"root": map[string]any{"nodeId": 1}}
+	case "DOM.querySelectorAll":
+		return map[string]any{"nodeIds": []int{11, 12, 13}}
+	case "DOM.getAttributes":
+		var p struct{ NodeID int }
+		json.Unmarshal(params, &p)
+		attrs := []string{"type", "file", "accept", "image/*"}
+		if p.NodeID == 13 {
+			attrs = []string{"type", "file", "accept", "", "multiple", ""}
+		}
+		return map[string]any{"attributes": attrs}
+	case "DOM.setFileInputFiles":
+		var p struct {
+			Files  []string
+			NodeID int
+		}
+		json.Unmarshal(params, &p)
+		f.attached, f.attachedTo = p.Files, p.NodeID
+	case "Input.insertText":
+		var p struct{ Text string }
+		json.Unmarshal(params, &p)
+		f.inserted = append(f.inserted, p.Text)
+	}
+	return map[string]any{}
+}
+
+// uploadState is what uploadStateJS would report: the files shown, and the
+// upload finished, failed or still running.
+func (f *fakePage) uploadState() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := len(f.attached)
+	s := map[string]any{"started": n, "done": n, "fail": f.uploadFail, "names": n > 0, "send": true}
+	if f.noUpload {
+		s["done"] = 0
+	}
+	return jsonString(s)
 }
 
 var allLabels = []string{labelTempOn, labelTempOff, labelDictate, labelStopDictation, labelCancelDictation, labelStartVoice, labelEndVoice, labelMicOff, labelMicOn}
@@ -163,6 +219,12 @@ func (f *fakePage) eval(expr string) (any, bool) {
 		return jsonString(map[string]any{"rs": "complete", "host": "chatgpt.com", "composer": true}), true
 	case expr == voiceUnitsJS:
 		return 0, true
+	case expr == uploadHookJS || expr == uploadResetJS:
+		return true, true
+	case strings.HasPrefix(expr, "(()=>{const g=window.__gu||"):
+		return f.uploadState(), true
+	case expr == focusJS || expr == clickSendJS:
+		return true, true
 	case expr == clearComposerJS:
 		f.mu.Lock()
 		d := f.delayClear

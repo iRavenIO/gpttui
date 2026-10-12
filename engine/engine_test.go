@@ -123,7 +123,7 @@ func TestLive(t *testing.T) {
 	if err := e.New(true); err != nil {
 		t.Fatal(err)
 	}
-	ch, err := e.Send("Reply with exactly the word: pong")
+	ch, err := e.Send("Reply with exactly the word: pong", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestLiveVoice(t *testing.T) {
 	if err := e.DictateStart(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Send("x"); err != ErrBusy {
+	if _, err := e.Send("x", nil); err != ErrBusy {
 		t.Fatalf("send during dictation: %v", err)
 	}
 	time.Sleep(22 * time.Second)
