@@ -28,6 +28,21 @@ gpttui version
 
 ## Projects and Library
 
+In the window, a tab bar shows Chats, Projects and Library. `gt` and `gT`
+(or a click, or `:chats`, `:projects`, `:library`) switch between them.
+Projects: `enter` opens a project (views `1` Overview, `2` Sources, `3`
+Chats), `n` new, `e` rename, `i` edit the instructions in `$EDITOR`, `m`
+memory (shared or project-only), `c` a new chat in the project, `a` and `t`
+add a file or a pasted text as a source, `x` removes a source, `D` deletes
+the project with all its chats (it asks first). Library: `[` and `]` change
+the view (All, Favorites, Images, Documents, Spreadsheets, Presentations,
+PDFs, Uploaded, Generated, Trash), `enter` opens a folder, `/` searches,
+`*` favorite, `r` rename, `m` move, `F` new folder, `u` upload, `d` download
+(to your Downloads folder, never over an existing file), `x` moves to the
+Trash, and in the Trash `R` restores and `X` deletes for good. `?` lists
+every key and `:project` / `:library` take subcommands with tab completion.
+The calls the screens make are written down in docs/projects-library.md.
+
 A project keeps chats, instructions and source files together. The Library
 is the account's file store (uploads, generated images and documents, in
 folders). Both have a command line made for scripts: every read command
