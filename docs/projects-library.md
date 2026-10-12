@@ -74,9 +74,29 @@ Multi-select exists ("Select NAME" boxes).
 A library item: `id (libfile_...), file_id (file_...), file_name, directory_id (libdir_...), mime_type, file_extension, file_size_bytes, library_file_category (text, image, pdf, ...), state, updated_at, record_creation_time, origination_thread_id (the chat it came from), origination_message_id, thumbnail_url, trashed_at`.
 Paste-as-file in the composer and every upload land here.
 
+### Library changes (measured on throwaway items, removed again)
+
+| Action | Request |
+|---|---|
+| upload | `POST /backend-api/files` `{file_name,file_size,mime_type,use_case:"my_files",store_in_library:true,library_persistence_mode:"required",upload_source:"codex_library_upload",entry_surface:"codex_library_upload",...}` gives an `upload_url`; PUT the bytes; `POST /backend-api/files/process_upload_stream` (same fields plus `file_id`, `metadata:{store_in_library:true}`) streams progress |
+| browse a folder | `GET /backend-api/files/library/nodes?entry_surface=library&parent_directory_id=DIR&include_files=true&include_saved_entities=true&include_sites=false&include_folder_counts=false&include_onedrive=true&...` gives `{items:[{kind:"file"\|"directory",id,name,parent_directory_id,file_id,mime_type,...}],cursor}`; folders only: `...&include_files=false&include_saved_entities=false`. The root directory id is the `libdir_...` from `directories/path`. |
+| new folder | `POST /backend-api/files/library/directories` `{name,parent_directory_id}` gives the directory (its id has no `libdir_` prefix) |
+| rename file | `PATCH /backend-api/files/library/files/LIBFILE` `{file_name:"new.txt"}` (the dialog edits the stem, the extension stays) |
+| move file | `PATCH /backend-api/files/library/files/LIBFILE/move` `{directory_id}` |
+| favorite | `POST /backend-api/files/library/favorites` `{target_ref:{type:"library_file",library_file_id}}` gives `favorite_id`; the removal is the matching DELETE (not measured) |
+| delete (to trash) | `POST /backend-api/files/library/files/delete-batch` `{files:[{library_file_id,file_id,parent_directory_id,file_name}]}`; the UI says 30 days in Trash |
+| trash list | `POST /backend-api/files/library` with `trashed_only:true` |
+| restore | Trash item menu "Restore" (call not measured) |
+| delete forever | `DELETE /backend-api/files/library/files/LIBFILE?file_id=...&parent_directory_id=...&file_name=...&soft_...` (the last parameter is cut off in the record: measure again before building) |
+| delete folder | `DELETE /backend-api/files/library/directories/DIR` gives `{success:true}`; deletes all files and subfolders for good |
+| empty trash | button "Empty file trash": never called |
+
+Folder menu: Share, Rename, Move to folder, Delete folder. File menu in the
+trash: Restore, Permanently delete. Library settings: Storage, Trash.
+
 ## Not yet measured
 
-Rename, move, delete, trash and restore calls of the Library; creating a
-folder, note or document; the share dialog; the Library picker inside "Add
-sources"; project sharing; pin and unpin of a project; sorting and archive
-of projects. Each is measured on a throwaway item before it is built.
+Restore from trash, un-favorite, rename and move of a folder, the exact
+parameters of delete forever, the share dialogs (library file and project),
+the Library picker inside "Add sources", pin and unpin of a project,
+archive. Each is measured on a throwaway item right before it is built.
