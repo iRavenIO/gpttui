@@ -28,6 +28,7 @@ type fakeBackend struct {
 	sendConv string            // the conversation Send answers in ("" is c-new)
 	title    string            // the title the answer stream brings
 	titles   map[string]string // what Title fetches
+	files    [][]string        // the files of each Send
 }
 
 func (f *fakeBackend) log(s string) {
@@ -67,6 +68,9 @@ func (f *fakeBackend) New(temporary bool) error {
 
 func (f *fakeBackend) Send(text string, files []string) (<-chan Event, error) {
 	f.log("send " + text)
+	f.mu.Lock()
+	f.files = append(f.files, files)
+	f.mu.Unlock()
 	if f.sendErr != nil {
 		return nil, f.sendErr
 	}

@@ -26,6 +26,8 @@ var commands = []struct{ name, args, help string }{
 	{"stop", "", "stop the answer being written (also s)"},
 	{"share", "", "make a public link to this conversation and copy it; asks first (also S)"},
 	{"unshare", "", "remove the last link made in this window; asks first"},
+	{"attach", "PATH...", "attach files to the next message (tab completes; also a)"},
+	{"detach", "[N]", "take attached file N off, or all of them"},
 	{"dictate", "", "dictate into the composer; again stops (also d, ctrl+d)"},
 	{"talk", "", "voice mode: talk with ChatGPT out loud; again ends it (also v)"},
 	{"search", "[TEXT]", "filter the conversations by title (also /)"},
@@ -46,7 +48,11 @@ func (m *window) openCmdline(text string) {
 }
 
 func (m *window) cmdlineKey(k tea.KeyMsg) tea.Cmd {
-	switch res, line := m.cmd.Key(k, m); res {
+	res, line := m.cmd.Key(k, m)
+	if res == cmdline.Editing && (k.String() == "tab" || k.String() == "enter") {
+		m.keepFolderOpen()
+	}
+	switch res {
 	case cmdline.Run:
 		m.popup = popNone
 		return m.execute(line)
@@ -74,7 +80,9 @@ func (m *window) Suggest(l *cmdline.Line) ([]cmdline.Suggestion, int) {
 		}
 		return cmdline.Match(opts, word), from
 	}
-	switch fields[0] {
+	switch resolveCommand(fields[0]) {
+	case "attach", "detach":
+		return m.suggestAttach(l, resolveCommand(fields[0]))
 	case "open":
 		// the whole rest of the line is the title
 		before := l.Before()
@@ -248,6 +256,17 @@ func (m *window) execute(line string) tea.Cmd {
 		return m.share()
 	case "unshare":
 		return m.unshare()
+	case "attach":
+		return m.attachFiles(p.args)
+	case "detach":
+		n := 0
+		if len(p.args) > 0 {
+			var err error
+			if n, err = strconv.Atoi(p.args[0]); err != nil || n < 1 {
+				return m.say(":detach takes the number of an attached file, as :detach 2", true)
+			}
+		}
+		return m.detach(n)
 	case "dictate":
 		return m.dictate()
 	case "talk":
