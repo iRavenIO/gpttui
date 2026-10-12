@@ -759,9 +759,16 @@ func (e *Engine) submit(text string, files []string, stopped <-chan struct{}) (e
 	if stoppedNow(stopped) {
 		return ErrStopped
 	}
-	raw, err := e.c.eval(focusJS, 5*time.Second)
-	if err != nil {
-		return err
+	// A page the app has just routed to (a project's) may mount its message
+	// box a moment after the address changed: wait for it.
+	var raw json.RawMessage
+	for deadline := time.Now().Add(6 * time.Second); ; time.Sleep(buttonPoll) {
+		if raw, err = e.c.eval(focusJS, 5*time.Second); err != nil {
+			return err
+		}
+		if string(raw) == "true" || time.Now().After(deadline) {
+			break
+		}
 	}
 	if string(raw) != "true" {
 		return errors.New("could not find the ChatGPT message box")

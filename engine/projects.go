@@ -74,7 +74,7 @@ func (g gizmoJSON) project() Project {
 	return Project{
 		ID: g.ID, Name: g.Display.Name, Description: g.Display.Description,
 		Instructions: g.Instructions, Emoji: g.Display.Emoji, Theme: g.Display.Theme,
-		ProjectOnlyMemory: g.MemoryScope == "project",
+		ProjectOnlyMemory: strings.HasPrefix(g.MemoryScope, "project"),
 		Created:           parseISO(g.CreatedAt), Updated: parseISO(g.UpdatedAt), LastUsed: parseISO(g.LastInteract),
 		Archived: g.IsArchived, CanDelete: g.CurrentUserPm.CanDelete,
 	}
@@ -203,11 +203,17 @@ func (e *Engine) Project(id string) (ProjectDetail, error) {
 	return parseProjectDetail(body)
 }
 
-func memoryScope(projectOnly bool) string {
-	if projectOnly {
-		return "project"
+// memoryScope is the value the app sends: "project_v2" keeps the project's
+// memory to itself, "global" shares it with outside chats; a new project
+// starts as "unset" (measured live 2026-10-12).
+func memoryScope(projectOnly bool, creating bool) string {
+	switch {
+	case projectOnly:
+		return "project_v2"
+	case creating:
+		return "unset"
 	}
-	return "unset"
+	return "global"
 }
 
 // CreateProject makes a project. Instructions may be empty.
@@ -218,7 +224,7 @@ func (e *Engine) CreateProject(name, instructions string, projectOnlyMemory bool
 	}
 	req, _ := json.Marshal(map[string]any{
 		"name": name, "instructions": instructions, "emoji": nil, "theme": nil,
-		"memory_scope": memoryScope(projectOnlyMemory),
+		"memory_scope": memoryScope(projectOnlyMemory, true),
 	})
 	body, err := e.call("request", 30*time.Second, "POST", "/backend-api/projects", string(req))
 	if err != nil {
@@ -253,10 +259,7 @@ func (e *Engine) UpdateProject(id string, u ProjectUpdate) (Project, error) {
 	}
 	fields := map[string]any{"name": name, "instructions": instr, "emoji": nilIfEmpty(cur.Emoji), "theme": nilIfEmpty(cur.Theme)}
 	if only != cur.ProjectOnlyMemory {
-		fields["memory_scope"] = memoryScope(only)
-		if !only {
-			fields["memory_scope"] = "global"
-		}
+		fields["memory_scope"] = memoryScope(only, false)
 	}
 	req, _ := json.Marshal(fields)
 	body, err := e.call("request", 30*time.Second, "PATCH", "/backend-api/projects/"+url.PathEscape(id), string(req))

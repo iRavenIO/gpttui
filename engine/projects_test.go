@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const gizmoBody = `{"gizmo":{"id":"g-p-6acd1ff760a48191a83fc7ea78d48490","short_url":"g-p-6acd-gpttui-probe","instructions":"Answer in one short sentence.","display":{"name":"gpttui-probe","description":"","emoji":null,"theme":null},"created_at":"2026-10-12T17:59:19.398106+00:00","updated_at":"2026-10-12T17:59:19.594408+00:00","last_interacted_at":"2026-10-12T17:59:20.224937+00:00","memory_scope":"project","is_archived":false,"current_user_permission":{"can_delete":true}},"tools":[],"files":[{"file_id":"file_000000004d6c81f48b98ae431803c5ea","name":"probe-notes.txt","type":"text/plain","size":39}]}`
+const gizmoBody = `{"gizmo":{"id":"g-p-6acd1ff760a48191a83fc7ea78d48490","short_url":"g-p-6acd-gpttui-probe","instructions":"Answer in one short sentence.","display":{"name":"gpttui-probe","description":"","emoji":null,"theme":null},"created_at":"2026-10-12T17:59:19.398106+00:00","updated_at":"2026-10-12T17:59:19.594408+00:00","last_interacted_at":"2026-10-12T17:59:20.224937+00:00","memory_scope":"project_v2","is_archived":false,"current_user_permission":{"can_delete":true}},"tools":[],"files":[{"file_id":"file_000000004d6c81f48b98ae431803c5ea","name":"probe-notes.txt","type":"text/plain","size":39}]}`
 
 func TestParseProjectDetail(t *testing.T) {
 	d, err := parseProjectDetail(gizmoBody)

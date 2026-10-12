@@ -22,7 +22,7 @@ const usage = `gpttui: ChatGPT in the terminal
   gpttui                   the window
   gpttui login             sign in once (a window opens and closes itself once you are in)
   gpttui setup [--update]  get the browser engine now (done by itself on the first run)
-  gpttui ask [--temp] [--chat ID] [--model SLUG] [--tool NAME] [--json] [--file PATH]... TEXT
+  gpttui ask [--temp] [--chat ID] [--project ID] [--model SLUG] [--tool NAME] [--json] [--file PATH]... TEXT
                            send TEXT (and the files) and print the answer as it arrives
   gpttui list [--json]     conversations, newest first (saved list if read < 1 min ago)
   gpttui show ID [--json]  one conversation
@@ -66,6 +66,8 @@ func main() {
 		list(args)
 	case "show":
 		show(args)
+	case "projects":
+		projects(args)
 	case "models":
 		models(args)
 	case "share":
@@ -201,6 +203,7 @@ func ask(args []string) {
 	chat := fs.String("chat", "", "continue this conversation")
 	asJSON := fs.Bool("json", false, "print one JSON object at the end: conversation_id, title, answer")
 	model := fs.String("model", "", "use this model (gpttui models lists the slugs)")
+	project := fs.String("project", "", "start the chat in this project (gpttui projects list shows the ids)")
 	tool := fs.String("tool", "", "tool for this message: "+strings.Join(engine.ToolNames(), ", "))
 	var files fileList
 	fs.Var(&files, "file", "attach this file (repeatable)")
@@ -213,8 +216,15 @@ func ask(args []string) {
 		fail(err)
 	}
 	withEngine(func(e *engine.Engine) error {
+		if *project != "" && (*chat != "" || *temp) {
+			return errors.New("--project starts a new chat in the project: it cannot be used with --chat or --temp")
+		}
 		if *chat != "" {
 			if _, err := e.Open(*chat); err != nil {
+				return err
+			}
+		} else if *project != "" {
+			if err := e.NewInProject(*project); err != nil {
 				return err
 			}
 		} else if err := e.New(*temp); err != nil {

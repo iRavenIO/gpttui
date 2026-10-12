@@ -75,16 +75,16 @@ window.__gpt={
   },
 };})()`
 
-// readyJS describes the page: loaded, behind a Cloudflare check, composer or
-// login button present.
 // formJS is the composer's form that is on screen: the page also holds a
 // second, empty one (0 x 0) that comes first in the document.
 const formJS = `([...document.querySelectorAll('form')].find(f=>f.getBoundingClientRect().width>0)||document.querySelector('form'))`
 
+// readyJS describes the page: loaded, behind a Cloudflare check, composer or
+// login button present.
 const readyJS = `JSON.stringify({rs:document.readyState,host:location.host,cf:/just a moment/i.test(document.title||''),composer:!!document.querySelector('#prompt-textarea,form [contenteditable="true"]'),login:!!document.querySelector('[data-testid="login-button"],a[href*="/auth/login"]')})`
 
 // focusJS puts the cursor in the composer.
-const focusJS = `(()=>{const e=document.querySelector('#prompt-textarea')||document.querySelector('form [contenteditable="true"]')||document.querySelector('[contenteditable="true"]');if(!e)return false;e.focus();return true})()`
+const focusJS = `(()=>{const vis=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"]')].find(x=>x.getBoundingClientRect().width>0);const e=vis||` + composerJS + `||document.querySelector('#prompt-textarea');if(!e)return false;e.focus();return true})()`
 
 // composerStateJS counts the file tiles on the composer and its text.
 const composerStateJS = `(()=>{const c=` + composerJS + `;const f=` + formJS + `;return JSON.stringify({tiles:f?f.querySelectorAll('[aria-label^="Remove "]').length:0,text:c?c.innerText.trim().length:0})})()`
