@@ -98,6 +98,7 @@ func parseThread(id, body string) (Thread, error) {
 	var doc struct {
 		Title       string `json:"title"`
 		Model       string `json:"default_model_slug"`
+		Gizmo       string `json:"gizmo_id"`
 		CurrentNode string `json:"current_node"`
 		Mapping     map[string]struct {
 			Parent  string       `json:"parent"`
@@ -121,7 +122,7 @@ func parseThread(id, body string) (Thread, error) {
 		node = n.Parent
 	}
 
-	th := Thread{ID: id, Title: doc.Title, Model: doc.Model, Sources: parseSources(body)}
+	th := Thread{ID: id, Title: doc.Title, Model: doc.Model, Gizmo: doc.Gizmo, Sources: parseSources(body)}
 	var (
 		pending    []Image
 		pendingMsg *wireMessage // the first tool message that made pending

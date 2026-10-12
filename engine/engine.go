@@ -45,6 +45,7 @@ type Image = stream.Image
 type Thread struct {
 	ID, Title string
 	Model     string // the conversation's default_model_slug
+	Gizmo     string // the project (g-p-...) or GPT the chat belongs to, or ""
 	Messages  []Message
 	Sources   map[string]Source // pages the answers cite, by ref (see sources.go)
 }
@@ -442,12 +443,39 @@ func (e *Engine) Open(id string) (Thread, error) {
 	if !e.page.TryLock() {
 		return Thread{}, ErrBusy
 	}
-	err := e.routeWhere("/c/"+id, func(p string) bool { return p == "/c/"+id || strings.HasSuffix(p, "/c/"+id) })
-	e.page.Unlock()
+	defer e.page.Unlock()
+	t, err := e.Thread(id)
 	if err != nil {
 		return Thread{}, err
 	}
-	return e.Thread(id)
+	path, there := chatPath(t.Gizmo, id)
+	if pg, err := e.where(); err == nil && there(pg.Path) {
+		// already shown, perhaps with the project's name in the address
+		if err := e.waitReady(); err != nil {
+			return Thread{}, err
+		}
+		return t, nil
+	}
+	if err := e.routeWhere(path, there); err != nil {
+		return Thread{}, err
+	}
+	return t, nil
+}
+
+// chatPath is where the app shows a conversation, and the test that the
+// page is there. A project's (or GPT's) chat lives under /g/<gizmo>/c/<id>:
+// /c/<id> shows it only for a few seconds before the app moves on to that
+// address (measured live 2026-10-13), so a Send right after would type
+// into a page that is being replaced. The app may add a name to the gizmo
+// part (/g/g-p-...-susu-architecture/c/<id>).
+func chatPath(gizmo, id string) (string, func(string) bool) {
+	if gizmo == "" {
+		want := "/c/" + id
+		return want, func(p string) bool { return p == want }
+	}
+	return "/g/" + gizmo + "/c/" + id, func(p string) bool {
+		return strings.HasPrefix(p, "/g/"+gizmo) && strings.HasSuffix(p, "/c/"+id)
+	}
 }
 
 // SetModel chooses the model for the chats New opens from now on.

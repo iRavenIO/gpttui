@@ -48,3 +48,25 @@ func TestProjectIDsAreChecked(t *testing.T) {
 		t.Error("a real id was refused")
 	}
 }
+
+func TestChatPath(t *testing.T) {
+	path, there := chatPath("", "abc")
+	if path != "/c/abc" || !there("/c/abc") || there("/g/g-p-1/c/abc") {
+		t.Errorf("plain chat: %q", path)
+	}
+	path, there = chatPath("g-p-1", "abc")
+	if path != "/g/g-p-1/c/abc" {
+		t.Errorf("project chat path %q", path)
+	}
+	for p, want := range map[string]bool{
+		"/g/g-p-1/c/abc":           true,
+		"/g/g-p-1-susu-arch/c/abc": true,
+		"/c/abc":                   false, // the app has not moved on yet
+		"/g/g-p-1/project":         false,
+		"/g/g-p-2/c/abc":           false,
+	} {
+		if there(p) != want {
+			t.Errorf("there(%q) = %v, want %v", p, !want, want)
+		}
+	}
+}
