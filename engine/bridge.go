@@ -93,8 +93,10 @@ const composerStateJS = `(()=>{const c=` + composerJS + `;const f=` + formJS + `
 // answers how many it clicked.
 const removeFilesJS = `(()=>{const f=` + formJS + `;if(!f)return 0;const l=[...f.querySelectorAll('[aria-label^="Remove "]')];l.forEach(b=>b.click());return l.length})()`
 
-// clickSendJS clicks the Send button once it is enabled.
-const clickSendJS = `(()=>{const b=document.querySelector('button[aria-label="Send"]')||document.querySelector('[data-testid="send-button"]')||document.querySelector('form button[type=submit]');if(!b||b.disabled)return false;b.click();return true})()`
+// clickSendJS clicks the Send button of the form on screen once it is
+// enabled. A project page holds a hidden form first whose Send button never
+// enables (measured live 2026-10-13).
+const clickSendJS = `(()=>{const f=` + formJS + `||document;const b=f.querySelector('button[aria-label="Send"]')||f.querySelector('[data-testid="send-button"]')||f.querySelector('button[type=submit]');if(!b||b.disabled)return false;b.click();return true})()`
 
 // clickStopJS clicks the stop button while an answer streams.
 const clickStopJS = `(()=>{const b=document.querySelector('[data-testid="stop-button"]')||document.querySelector('button[aria-label*="Stop"]');if(!b)return false;b.click();return true})()`
