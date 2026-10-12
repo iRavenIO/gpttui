@@ -60,12 +60,12 @@ func (m *window) View() string {
 	m.hits = m.hits[:0]
 	m.place = m.place[:0]
 	if m.w == 0 || m.h == 0 {
-		return ""
+		return m.pics.overlay("", nil)
 	}
 	cv := tk.NewCanvas(m.w, m.h)
 	if m.w < 50 || m.h < 12 {
 		cv.Text(0, 0, "gpttui needs a window of at least 50x12.", tk.Style{}, m.w)
-		return cv.Render(m.mode)
+		return m.pics.overlay(cv.Render(m.mode), nil)
 	}
 	m.drawToolbar(cv)
 	showList := !m.narrow() || m.focus == paneList

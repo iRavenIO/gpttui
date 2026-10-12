@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-runewidth"
@@ -24,13 +25,24 @@ const (
 	imgLoading
 	imgReady
 	imgFailed
+	imgRetry // failed, to be tried again at retryAt
 )
+
+const (
+	imgTries   = 3
+	imgBackoff = 5 * time.Second
+)
+
+// retryMsg wakes the window when a failed picture may be fetched again.
+type retryMsg struct{}
 
 // imgState is what is known of one picture.
 type imgState struct {
-	status int
-	path   string
-	w, h   int
+	status  int
+	path    string
+	w, h    int
+	tries   int
+	retryAt time.Time
 }
 
 // imageMsg is a picture fetched, or the reason it was not.
@@ -154,6 +166,8 @@ func (m *window) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case imageMsg:
 		cmd = m.imageLoaded(v)
+	case retryMsg:
+		m.retryArmed = false
 	case copiedClearMsg:
 		if v.seq == m.copied.seq {
 			m.copied.on = false
@@ -190,22 +204,47 @@ func (m *window) wantImages() tea.Cmd {
 	area := h - 2
 	lines := m.layout(w - 4)
 	m.settleScroll(lines, area)
+	streamed := -1 // the answer being written is fetched when it is done
+	if m.placeholder() != nil {
+		streamed = len(m.thread.Messages) - 1
+	}
+	now := m.now()
+	var wait time.Duration
 	for i := m.scroll; i < min(len(lines), m.scroll+area); i++ {
-		if lines[i].kind != lineImage {
+		if lines[i].kind != lineImage || lines[i].msg == streamed {
 			continue
 		}
 		im, ok := m.imageOf(lines[i])
-		if !ok || m.imgs[im.FileID] != nil {
+		if !ok {
 			continue
 		}
-		return m.fetchImage(im.FileID, false)
+		st := m.imgs[im.FileID]
+		switch {
+		case st == nil:
+			return m.fetchImage(im.FileID, false)
+		case st.status == imgRetry && !now.Before(st.retryAt):
+			return m.fetchImage(im.FileID, false)
+		case st.status == imgRetry:
+			if d := st.retryAt.Sub(now); wait == 0 || d < wait {
+				wait = d
+			}
+		}
+	}
+	if wait > 0 && !m.retryArmed {
+		m.retryArmed = true
+		return tea.Tick(wait, func(time.Time) tea.Msg { return retryMsg{} })
 	}
 	return nil
 }
 
 // fetchImage starts fetching a picture.
 func (m *window) fetchImage(id string, open bool) tea.Cmd {
-	m.imgs[id] = &imgState{status: imgLoading}
+	st := m.imgs[id]
+	if st == nil {
+		st = &imgState{}
+		m.imgs[id] = st
+	}
+	st.status = imgLoading
 	m.imgBusy = true
 	imager, _ := m.b.(Imager)
 	dir, pics := m.opts.ImageDir, m.pics
@@ -226,7 +265,15 @@ func (m *window) imageLoaded(msg imageMsg) tea.Cmd {
 		m.imgs[msg.id] = st
 	}
 	if msg.err != nil {
+		st.tries++
+		if st.tries < imgTries && !msg.open {
+			st.status, st.retryAt = imgRetry, m.now().Add(imgBackoff)
+			return nil
+		}
 		st.status = imgFailed
+		if msg.open {
+			st.status, st.retryAt = imgRetry, m.now().Add(imgBackoff)
+		}
 		return m.say("Could not load the picture: "+strings.TrimSuffix(plainError(msg.err), "."), true)
 	}
 	st.status, st.path, st.w, st.h = imgReady, msg.path, msg.w, msg.h

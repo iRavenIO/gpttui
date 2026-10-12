@@ -22,14 +22,15 @@ func Run(b Backend, opts Options) error {
 	if m.imagesOn() {
 		m.pics = detectPictures()
 	}
-	defer m.pics.cleanup()
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
+	m.pics.notify = func(msg any) { p.Send(msg) }
 	finished := make(chan struct{})
 	defer close(finished)
 	if opts.Quit != nil {
 		go func() {
 			select {
 			case <-opts.Quit:
+				m.pics.cleanup()
 				p.Quit()
 			case <-finished:
 			}
