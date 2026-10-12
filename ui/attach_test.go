@@ -357,14 +357,14 @@ func TestCtrlVImageThenText(t *testing.T) {
 	clip.types = map[string]string{"wl-paste": "text/plain\nimage/png\n"}
 	clip.image = []byte("\x89PNG-data")
 	keys(m, "i")
-	m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
+	ctrlV(m)
 	if !reflect.DeepEqual(pending(m), []string{"Pasted image.png"}) {
 		t.Fatalf("%v %q", pending(m), m.status)
 	}
 	if data, _ := os.ReadFile(m.att.pending[0].path); string(data) != "\x89PNG-data" {
 		t.Fatalf("data %q", data)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
+	ctrlV(m)
 	if !reflect.DeepEqual(pending(m), []string{"Pasted image.png", "Pasted image 2.png"}) {
 		t.Fatalf("%v", pending(m))
 	}
@@ -372,17 +372,17 @@ func TestCtrlVImageThenText(t *testing.T) {
 	m.execute("detach")
 	clip.types = nil
 	clip.text = "short text"
-	m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
+	ctrlV(m)
 	if len(m.att.pending) != 0 || m.ta.Value() != "short text" {
 		t.Fatalf("%v %q", pending(m), m.ta.Value())
 	}
 	clip.text = strings.Repeat("z", 5000)
-	m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
+	ctrlV(m)
 	if !reflect.DeepEqual(pending(m), []string{"Pasted text.txt"}) {
 		t.Fatalf("%v", pending(m))
 	}
 	clip.text = ""
-	m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
+	ctrlV(m)
 	if !strings.Contains(m.status, "no image and no text") {
 		t.Fatalf("%q", m.status)
 	}
@@ -458,4 +458,10 @@ func TestHelpMentionsAttachments(t *testing.T) {
 			t.Fatalf("help lacks %q", want)
 		}
 	}
+}
+
+// ctrlV presses ctrl+v and runs the clipboard read it starts.
+func ctrlV(m *window) {
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
+	drive(m, cmd)
 }
