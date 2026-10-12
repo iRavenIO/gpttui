@@ -86,7 +86,7 @@ func (m *window) drawCode(cv *tk.Canvas, x, y, w int, l chatLine) {
 		cv.Set(x, y, '│', frame)
 		cv.Fill(x+1, y, w-2, 1, inside)
 		cv.Set(x+w-1, y, '│', frame)
-		put(cv, x+2, y, w-4, l.text, inside)
+		put(cv, x+2, y, w-4, codeVisual(l.text), inside)
 	case lineCodeTop:
 		edge('╭', '╮')
 		lx, lw, ok := m.copyLabelAt(x, w, l)

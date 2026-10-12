@@ -224,6 +224,82 @@ func stripANSI(s string) string {
 	return b.String()
 }
 
+// codeVisual lays out the right-to-left stretches of a code line (with
+// colour codes) in place: code runs left to right, so its columns, box
+// drawings and indents stay where they are, and each stretch from a
+// right-to-left letter to the last one before a left-to-right letter is
+// shaped and turned into display order. A stretch takes the colour it
+// starts with.
+func codeVisual(s string) string {
+	if !tk.HasRTL(s) {
+		return s
+	}
+	type tok struct {
+		esc string // a colour or link code, or "" for a rune
+		r   rune
+	}
+	var toks []tok
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b && i+1 < len(s) {
+			j := i + 2
+			switch s[i+1] {
+			case '[':
+				for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
+					j++
+				}
+				j++
+			case ']':
+				for j < len(s) && s[j] != 0x07 && !(s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\') {
+					j++
+				}
+				if j < len(s) && s[j] == 0x1b {
+					j++
+				}
+				j++
+			}
+			j = min(j, len(s))
+			toks = append(toks, tok{esc: s[i:j]})
+			i = j
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		toks = append(toks, tok{r: r})
+		i += size
+	}
+	rtl := func(t tok) bool { return t.esc == "" && tk.HasRTL(string(t.r)) }
+	ltr := func(t tok) bool { return t.esc == "" && unicode.IsLetter(t.r) && !tk.HasRTL(string(t.r)) }
+	var b strings.Builder
+	for i := 0; i < len(toks); i++ {
+		if !rtl(toks[i]) {
+			if toks[i].esc != "" {
+				b.WriteString(toks[i].esc)
+			} else {
+				b.WriteRune(toks[i].r)
+			}
+			continue
+		}
+		last := i
+		for j := i + 1; j < len(toks) && !ltr(toks[j]); j++ {
+			if rtl(toks[j]) {
+				last = j
+			}
+		}
+		var run []rune
+		var codes strings.Builder
+		for _, t := range toks[i : last+1] {
+			if t.esc != "" {
+				codes.WriteString(t.esc)
+			} else {
+				run = append(run, t.r)
+			}
+		}
+		b.WriteString(tk.Visual(string(run)))
+		b.WriteString(codes.String()) // the colour after the stretch stays right
+		i = last
+	}
+	return b.String()
+}
+
 // rtlFirst says whether the first strong letter of s is right-to-left.
 func rtlFirst(s string) bool {
 	for _, r := range s {
