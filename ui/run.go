@@ -33,5 +33,6 @@ func Run(b Backend, opts Options) error {
 	}
 	_, err := p.Run()
 	m.stopSpeaking()
+	m.cleanupAttachments()
 	return err
 }

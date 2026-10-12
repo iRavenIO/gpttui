@@ -76,6 +76,8 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 	case hitAction:
 		m.leaveComposer(paneChat)
 		return m.doAction(at.index, at.act)
+	case hitChip:
+		m.removeChip(at.index)
 	case hitComposer:
 		if !m.talk.on {
 			m.focusComposer()
@@ -89,7 +91,7 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 func (m *window) hitAt(x, y int) *hit {
 	rank := func(k hitKind) int {
 		switch k {
-		case hitAction:
+		case hitAction, hitChip:
 			return 2
 		case hitConv, hitMessage:
 			return 1

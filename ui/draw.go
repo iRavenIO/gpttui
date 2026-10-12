@@ -44,7 +44,7 @@ func (m *window) chatBox() (x, y, w, h, cy, ch int) {
 	}
 	w = m.w - x
 	rows := m.composerRows(max(1, w-4))
-	ch = rows + 2
+	ch = rows + 2 + m.chipRows()
 	y = 1
 	h = m.h - 2 - ch
 	cy = y + h
@@ -354,7 +354,7 @@ func (m *window) layoutMessages(msgs []Message, w int, writing bool, actionsAt i
 		if msg.Role == "user" {
 			out = append(out, chatLine{kind: lineName, text: "You", msg: i})
 			inner := m.bubbleMax(w) - 4
-			lines := tk.Wrap(msg.Text, inner)
+			lines := m.userBubbleLines(msg, inner)
 			bw := 0
 			for _, l := range lines {
 				bw = max(bw, runewidth.StringWidth(l))
@@ -576,17 +576,21 @@ func (m *window) drawComposer(cv *tk.Canvas, x, y, w, h int) {
 	}
 	m.panel(cv, x, y, w, h, title, right, m.focus == paneComposer)
 	m.hits = append(m.hits, hit{x: x, y: y, w: w, h: h, kind: hitComposer})
+	chips := m.chipRows()
+	if chips > 0 {
+		m.drawChips(cv, x+2, y+1, iw)
+	}
 	if m.streaming() && m.ta.Value() == "" {
-		cv.Text(x+2, y+1, "Answering…", tk.Style{Faint: true}, iw)
+		cv.Text(x+2, y+1+chips, "Answering…", tk.Style{Faint: true}, iw)
 		return
 	}
 	m.ta.SetWidth(iw)
-	m.ta.SetHeight(h - 2)
+	m.ta.SetHeight(h - 2 - chips)
 	for i, l := range strings.Split(m.ta.View(), "\n") {
-		if i >= h-2 {
+		if i >= h-2-chips {
 			break
 		}
-		put(cv, x+2, y+1+i, iw, l, tk.Style{})
+		put(cv, x+2, y+1+chips+i, iw, l, tk.Style{})
 	}
 }
 
@@ -599,7 +603,7 @@ func (m *window) hints() string {
 	case m.filtering:
 		return "type a title · ↑↓ choose · enter open · esc clear"
 	case m.focus == paneComposer:
-		return "enter send · ctrl+d dictate · esc back · tab chats"
+		return "enter send · ctrl+v paste · ctrl+d dictate · esc back · tab chats"
 	case m.focus == paneChat:
 		return "jk message · y copy · Ny code · r read · S share · d dictate · v talk · ? keys"
 	}
@@ -661,6 +665,9 @@ func helpLines() [][2]string {
 		{"i  tab", "write in the composer"},
 		{"enter", "send"},
 		{"alt-enter  ctrl-j", "new line"},
+		{"a", "attach files: opens the command line at :attach, tab completes the path"},
+		{"ctrl-v", "paste: an image on the clipboard is attached; text longer than paste_as_file becomes a file"},
+		{"backspace", "in an empty composer, take the last attached file off (or click its ✕)"},
 		{"esc", "back to the chat"},
 		{"ctrl-c", "stop the answer; else clear what you wrote; else leave"},
 		{"s", "stop the answer being written"},
@@ -691,6 +698,7 @@ func helpLines() [][2]string {
 		[2]string{"#", "Settings (~/.config/gpttui/config)"},
 		[2]string{"read_aloud", "chatgpt plays ChatGPT's voice (mpv, ffplay, pw-play or paplay); susu hands it to susu"},
 		[2]string{"voice", "ChatGPT's voice for reading aloud: " + strings.Join(voices, ", ")},
+		[2]string{"paste_as_file", "a paste longer than this many characters (or over 40 lines) becomes an attached file; default 2000, 0 never"},
 	)
 	return out
 }

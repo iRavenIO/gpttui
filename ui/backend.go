@@ -90,6 +90,8 @@ type Options struct {
 	Model       string          // the model shown in the status line at start
 	HistoryPath string          // the ":" line's history ("" keeps none)
 	CachePath   string          // the list saved on disk ("" keeps none)
+	PasteAsFile int             // a paste longer than this many characters becomes a file (0: never)
+	PasteDir    string          // where pasted files are written ("" uses the system's temporary folder)
 	Quit        <-chan struct{} // closing it closes the window (a closed terminal)
 	// Log records what happens (normal-mode keys, the status line), never
 	// typed text; nil logs nothing.

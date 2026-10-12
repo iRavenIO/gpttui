@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -61,8 +62,20 @@ func runWindow() error {
 		Voice:       cfg["voice"],
 		HistoryPath: filepath.Join(engine.DataDir(), "cmd_history"),
 		CachePath:   cachePath(),
+		PasteAsFile: pasteAsFile(cfg),
+		PasteDir:    filepath.Join(engine.DataDir(), "paste"),
 		Quit:        hup.Done(),
 	})
+}
+
+// pasteAsFile is the setting paste_as_file: 2000 unless set, 0 never.
+func pasteAsFile(cfg map[string]string) int {
+	if v, ok := cfg["paste_as_file"]; ok {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return 2000
 }
 
 // configPath is ~/.config/gpttui/config: "key = value" lines, # comments.

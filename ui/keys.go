@@ -128,6 +128,9 @@ func (m *window) composerKey(k tea.KeyMsg) tea.Cmd {
 		}
 		return nil // the composer waits for the answer
 	}
+	if cmd, ok := m.attachKey(k); ok {
+		return cmd
+	}
 	if k.String() == "enter" {
 		return m.send()
 	}
@@ -167,6 +170,8 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 		}
 	case "i":
 		m.focusComposer()
+	case "a":
+		m.openCmdline("attach ")
 	case "tab":
 		if m.focus == paneList {
 			m.focus = paneChat

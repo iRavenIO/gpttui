@@ -47,6 +47,18 @@ click them too.
   ("Make a public link anyone can open? y/n"), then copies the link.
   `:unshare` removes the last link made in the window. Temporary chats
   cannot be shared.
+- `a` (or `:attach PATH...`) attaches files to the next message; Tab
+  completes paths and `~` works. Each file shows as a chip above the
+  message box (`name · size ✕`): click the ✕, press Backspace in an empty
+  message box, or use `:detach [N]` to take one (or all) off. Enter sends
+  the text and the files together; a message may be only files. Files over
+  512 MB are refused.
+- Pasting into the message box: a text longer than `paste_as_file`
+  characters (or over 40 lines) becomes a file chip `Pasted text.txt`;
+  file paths or `file://` links (a file dropped on the terminal) attach
+  those files. Ctrl+V attaches an image from the clipboard (`wl-paste` or
+  `xclip` on Linux, built in on macOS) and otherwise pastes its text by
+  the same rule. Files gpttui made are deleted once sent or taken off.
 - `d` dictates (Ctrl+D in the message box): speak, press `d` again, and the
   words are put into the message box to edit and send.
 - `v` starts voice mode: you talk with ChatGPT out loud and the
@@ -69,6 +81,7 @@ Microphone.
 ```
 read_aloud = chatgpt   # chatgpt (ChatGPT's own voice) or susu
 voice = cove           # ChatGPT's read aloud voice
+paste_as_file = 2000   # a longer paste becomes a file; 0 never
 ```
 
 ## When something goes wrong

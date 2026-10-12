@@ -101,7 +101,8 @@ type window struct {
 	ticking bool
 
 	// composer
-	ta textarea.Model
+	ta  textarea.Model
+	att attachState
 
 	// status
 	status      string
@@ -166,6 +167,7 @@ const (
 	hitList
 	hitChat
 	hitAction
+	hitChip // the ✕ of an attached file
 )
 
 type hit struct {
@@ -746,7 +748,7 @@ func waitEvent(ch <-chan Event) tea.Cmd {
 
 func (m *window) send() tea.Cmd {
 	text := strings.TrimSpace(m.ta.Value())
-	if text == "" {
+	if text == "" && len(m.att.pending) == 0 {
 		return nil
 	}
 	if why := m.pageBusy(); why != "" {
@@ -754,16 +756,17 @@ func (m *window) send() tea.Cmd {
 	}
 	m.draft, m.sentAt = m.ta.Value(), len(m.thread.Messages)
 	m.ta.Reset()
+	files, shown := m.takeForSend()
 	now := time.Now()
 	m.thread.Messages = append(m.thread.Messages,
-		Message{Role: "user", Text: text, Created: now},
+		Message{Role: "user", Text: text, Created: now, Attachments: shown},
 		Message{Role: "assistant", Created: now})
 	m.msgSel = len(m.thread.Messages) - 1
 	m.busy, m.answer, m.dirty, m.follow = pageStreaming, "", false, true
 	m.ta.Blur()
 	b := m.b
 	return func() tea.Msg {
-		ch, err := b.Send(text, nil)
+		ch, err := b.Send(text, files)
 		return sentMsg{ch: ch, err: err}
 	}
 }
@@ -778,6 +781,7 @@ func (m *window) unsend() {
 	m.busy, m.events, m.dirty = pageIdle, nil, false
 	m.ta.SetValue(m.draft)
 	m.draft = ""
+	m.restoreSend()
 	m.focusComposer()
 }
 
@@ -880,6 +884,7 @@ func (m *window) finishAnswer() {
 		m.msgSel = len(m.thread.Messages) - 1
 	}
 	m.busy, m.events, m.dirty = pageIdle, nil, false
+	m.sendDone()
 	if m.focus == paneComposer {
 		m.ta.Focus()
 	}
