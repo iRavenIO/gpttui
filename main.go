@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gitlab.com/koushamad/gpttui/engine"
+	"gitlab.com/koushamad/gpttui/ui"
 )
 
 const usage = `gpttui: ChatGPT in the terminal
@@ -21,7 +22,7 @@ const usage = `gpttui: ChatGPT in the terminal
   gpttui                   the window
   gpttui login             sign in once (a window opens and closes itself once you are in)
   gpttui setup [--update]  get the browser engine now (done by itself on the first run)
-  gpttui ask [--temp] [--chat ID] [--model SLUG] [--json] [--file PATH]... TEXT
+  gpttui ask [--temp] [--chat ID] [--model SLUG] [--tool NAME] [--json] [--file PATH]... TEXT
                            send TEXT (and the files) and print the answer as it arrives
   gpttui list [--json]     conversations, newest first (saved list if read < 1 min ago)
   gpttui show ID [--json]  one conversation
@@ -200,6 +201,7 @@ func ask(args []string) {
 	chat := fs.String("chat", "", "continue this conversation")
 	asJSON := fs.Bool("json", false, "print one JSON object at the end: conversation_id, title, answer")
 	model := fs.String("model", "", "use this model (gpttui models lists the slugs)")
+	tool := fs.String("tool", "", "tool for this message: "+strings.Join(engine.ToolNames(), ", "))
 	var files fileList
 	fs.Var(&files, "file", "attach this file (repeatable)")
 	fs.Parse(args)
@@ -221,12 +223,16 @@ func ask(args []string) {
 		if *model != "" {
 			e.SetModel(*model)
 		}
+		if *tool != "" {
+			if err := e.SetTool(*tool); err != nil {
+				return err
+			}
+		}
 		events, err := e.Send(text, files)
 		if err != nil {
 			return err
 		}
 		// Text is the whole answer so far: print only what is new.
-		printed := ""
 		out := struct {
 			ConversationID string `json:"conversation_id"`
 			Title          string `json:"title"`
@@ -243,26 +249,24 @@ func ask(args []string) {
 				out.Title = ev.Title
 			}
 			out.Answer = ev.Text
-			if *asJSON {
-				if ev.Kind == "done" {
-					break
-				}
-				continue
-			}
-			if strings.HasPrefix(ev.Text, printed) {
-				fmt.Print(ev.Text[len(printed):])
-			} else {
-				fmt.Print("\n" + ev.Text)
-			}
-			printed = ev.Text
 			if ev.Kind == "done" {
 				break
 			}
 		}
+		// The answer carries ChatGPT's widget tags; the window turns them
+		// into markdown, so the command line does too (sources give the
+		// citation links; a chat that is not kept has none).
+		var src map[string]ui.Source
+		if strings.Contains(out.Answer, "<Cite") && out.ConversationID != "" {
+			if in, err := e.Sources(out.ConversationID); err == nil {
+				src = uiSources(in)
+			}
+		}
+		out.Answer = ui.Readable(out.Answer, src)
 		if *asJSON {
 			return printJSON(out)
 		}
-		fmt.Println()
+		fmt.Println(out.Answer)
 		return nil
 	})
 }
@@ -319,6 +323,12 @@ func show(args []string) {
 		t, err := e.Thread(fs.Arg(0))
 		if err != nil {
 			return err
+		}
+		src := uiSources(t.Sources)
+		for i := range t.Messages {
+			if t.Messages[i].Role == "assistant" {
+				t.Messages[i].Text = ui.Readable(t.Messages[i].Text, src)
+			}
 		}
 		if *asJSON {
 			return printJSON(t)
