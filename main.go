@@ -22,10 +22,10 @@ const usage = `gpttui: ChatGPT in the terminal
   gpttui                   the window
   gpttui login             sign in once (a window opens and closes itself once you are in)
   gpttui setup [--update]  get the browser engine now (done by itself on the first run)
-  gpttui ask [--temp] [--chat ID] [--project ID] [--model SLUG] [--tool NAME] [--json] [--file PATH]... TEXT
+  gpttui ask [--temp] [--chat ID] [--project ID] [--model SLUG] [--tool NAME] [--wait 45m] [--json] [--file PATH]... TEXT
                            send TEXT (and the files) and print the answer as it arrives
   gpttui list [--json]     conversations, newest first (saved list if read < 1 min ago)
-  gpttui show ID [--json]  one conversation
+  gpttui show ID [--json|--raw]  one conversation (--raw: ChatGPT's own JSON)
   gpttui projects ...      projects: list, show, new, edit, delete, chats, source, chat (gpttui projects help)
   gpttui library ...       the Library: list, folders, usage, mkdir, rename, move, favorite, trash,
                            restore, forever, rmdir, upload, download (gpttui library help)
@@ -216,6 +216,7 @@ func ask(args []string) {
 	tool := fs.String("tool", "", "tool for this message: "+strings.Join(engine.ToolNames(), ", "))
 	var files fileList
 	fs.Var(&files, "file", "attach this file (repeatable)")
+	wait := fs.Duration("wait", 45*time.Minute, "with --tool research: how long to wait for the report")
 	fs.Parse(args)
 	text := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if text == "" && len(files) == 0 {
@@ -223,6 +224,10 @@ func ask(args []string) {
 	}
 	if err := engine.CheckFiles(files); err != nil {
 		fail(err)
+	}
+	research := strings.EqualFold(strings.TrimSpace(*tool), "research")
+	if research && *temp {
+		fail(engine.ErrNoResearchInTemp)
 	}
 	withEngine(func(e *engine.Engine) error {
 		if *project != "" && (*chat != "" || *temp) {
@@ -256,7 +261,9 @@ func ask(args []string) {
 			ConversationID string `json:"conversation_id"`
 			Title          string `json:"title"`
 			Answer         string `json:"answer"`
+			Research       string `json:"research,omitempty"` // --tool research: "done" or "running"
 		}{ConversationID: *chat}
+		var lastMsg string
 		for ev := range events {
 			if ev.Kind == "error" {
 				return ev.Err
@@ -268,9 +275,32 @@ func ask(args []string) {
 				out.Title = ev.Title
 			}
 			out.Answer = ev.Text
+			if ev.MessageID != "" {
+				lastMsg = ev.MessageID
+			}
 			if ev.Kind == "done" {
 				break
 			}
+		}
+		if research && out.ConversationID != "" {
+			// The stream ends with "research started"; the report comes later
+			// as another message of the conversation.
+			have := 0
+			if t, err := e.Thread(out.ConversationID); err == nil {
+				have = len(t.Messages)
+				for i, m := range t.Messages {
+					if m.ID == lastMsg {
+						have = i + 1
+					}
+				}
+			}
+			m, err := e.WaitReport(out.ConversationID, have, *wait, func(d time.Duration) {
+				fmt.Fprintf(os.Stderr, "gpttui: deep research is running (%d min)\n", int(d.Minutes()))
+			})
+			if err != nil {
+				return err
+			}
+			out.Answer, out.Research = m.Text, "done"
 		}
 		// The answer carries ChatGPT's widget tags; the window turns them
 		// into markdown, so the command line does too (sources give the
@@ -333,12 +363,29 @@ func list(args []string) {
 }
 
 func show(args []string) {
-	fs, asJSON := jsonFlag("show", args)
+	raw := false
+	var rest []string
+	for _, a := range args {
+		if a == "--raw" {
+			raw = true
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	fs, asJSON := jsonFlag("show", rest)
 	if fs.NArg() != 1 {
 		fail(errors.New("which conversation? gpttui show ID (gpttui list shows the IDs)"))
 	}
 	needID("conversation", fs.Arg(0))
 	withEngine(func(e *engine.Engine) error {
+		if raw { // ChatGPT's own JSON, to study shapes not known yet
+			body, err := e.RawConversation(fs.Arg(0))
+			if err != nil {
+				return err
+			}
+			fmt.Println(body)
+			return nil
+		}
 		t, err := e.Thread(fs.Arg(0))
 		if err != nil {
 			return err

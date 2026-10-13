@@ -22,3 +22,13 @@ Also in the composer: a chip button with the text `Think` (`aria-pressed`
 false when seen), next to `Dictate` and `Start Voice`. No Study or Canvas
 entry exists for this account. Not measured: what a picked tool looks like in
 the composer (chip, how to remove it), and whether Thinking toggles.
+
+## Deep research (not measured yet)
+
+Offered only in a normal chat; `ask --temp --tool research` is refused at
+once. The answer stream ends with a short "research has started" reply, so
+`ask --tool research` then polls the conversation (every 30 s, up to `--wait`,
+default 45 min) for the next assistant message with text and returns it as
+`answer` with `"research":"done"`. A timeout error names the conversation;
+`show ID --raw` prints ChatGPT's own JSON to learn how the report is stored
+(it may be hidden or of another content type, which `show` skips).
