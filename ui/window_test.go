@@ -638,7 +638,7 @@ func TestReadAloudChatGPT(t *testing.T) {
 	if len(sys.started) != 1 || sys.started[0][0] != "ffplay" || sys.started[0][len(sys.started[0])-1] != "/tmp/fake.aac" || !contains(sys.started[0], "-nodisp") || !contains(sys.started[0], "-autoexit") {
 		t.Fatalf("started %v", sys.started)
 	}
-	if m.speech.state != speechPlaying || !strings.Contains(m.View(), "reading aloud") {
+	if m.speech.state != speechPlaying || !strings.Contains(m.View(), "♪ reading") {
 		t.Fatal("no speaking indicator")
 	}
 	keys(m, "r")
@@ -1050,5 +1050,94 @@ func TestReadAloudSusuNoPause(t *testing.T) {
 	keys(m, "R")
 	if !sys.procs[0].killed || m.speech.state != speechIdle {
 		t.Fatal("R stops it")
+	}
+}
+
+func TestReadAloudSeek(t *testing.T) {
+	b := &fakeBackend{convs: sampleConvs(1)}
+	m, sys, _ := newTest(t, b)
+	sys.have["mpv"] = true
+	later(m, 0) // the clock stands still
+	keys(m, "enter", "l", "r")
+	m.speech.length = 30 * time.Second
+	later(m, 10*time.Second)
+	if !strings.Contains(m.View(), "0:10 / 0:30") {
+		t.Fatalf("the place is shown: %q", m.speakingLabel())
+	}
+	keys(m, "<")
+	if len(sys.procs) != 2 || !sys.procs[0].killed || !contains(sys.started[1], "--start=5.000") || m.position() != 5*time.Second {
+		t.Fatalf("< goes 5 s back: %v at %v", sys.started, m.position())
+	}
+	later(m, 2*time.Second)
+	keys(m, ">")
+	if !contains(sys.started[2], "--start=12.000") {
+		t.Fatalf("> goes 5 s on: %v", sys.started[2])
+	}
+	// the killed player's end is dropped, not taken for the end of reading
+	m.speechUpdate(speechMsg{gen: m.speech.gen - 1, ended: true})
+	if m.speech.state != speechPlaying {
+		t.Fatal("an old player's end stopped reading")
+	}
+	// moved while paused: nothing plays until resume, which starts there
+	keys(m, "r", "<")
+	if len(sys.procs) != 3 || !sys.procs[2].killed || m.speech.proc != nil || m.position() != 7*time.Second {
+		t.Fatalf("paused seek: %d procs at %v", len(sys.procs), m.position())
+	}
+	later(m, time.Minute)
+	if m.position() != 7*time.Second {
+		t.Fatal("the place stands still while paused")
+	}
+	keys(m, "r")
+	if len(sys.procs) != 4 || !contains(sys.started[3], "--start=7.000") {
+		t.Fatalf("resume starts at the place: %v", sys.started)
+	}
+	runCmd(m, "seek 0:20")
+	if !contains(sys.started[4], "--start=20.000") {
+		t.Fatalf(":seek 0:20 %v", sys.started[4])
+	}
+	runCmd(m, "seek +15")
+	if m.speech.state != speechIdle || !sys.procs[4].killed {
+		t.Fatal("past the end stops")
+	}
+}
+
+func TestReadAloudSeekFFplayAndAfplay(t *testing.T) {
+	if got := playerArgs([]string{"ffplay", "-nodisp"}, "/f.aac", 1500*time.Millisecond); !reflect.DeepEqual(got, []string{"ffplay", "-nodisp", "-ss", "1.500", "/f.aac"}) {
+		t.Fatalf("ffplay %v", got)
+	}
+	if canSeek([]string{"afplay"}) {
+		t.Fatal("afplay cannot start inside a file")
+	}
+}
+
+func TestParsePlace(t *testing.T) {
+	for in, want := range map[string]struct {
+		d   time.Duration
+		abs bool
+	}{
+		"+10": {10 * time.Second, false}, "-5": {-5 * time.Second, false},
+		"1:20": {80 * time.Second, true}, "45": {45 * time.Second, true}, "+1:00": {time.Minute, false},
+	} {
+		d, abs, ok := parsePlace(in)
+		if !ok || d != want.d || abs != want.abs {
+			t.Fatalf("%s: %v %v %v", in, d, abs, ok)
+		}
+	}
+	for _, bad := range []string{"", "x", "1:75", "+-3"} {
+		if _, _, ok := parsePlace(bad); ok {
+			t.Fatalf("%q taken", bad)
+		}
+	}
+}
+
+func TestADTSLength(t *testing.T) {
+	// two frames at 24 kHz: 2048 samples
+	frame := []byte{0xFF, 0xF1, 0x58, 0x80, 0x01, 0x3F, 0xFC, 0, 0}
+	data := append(append([]byte{}, frame...), frame...)
+	if got := adtsLength(data); got != 2048*time.Second/24000 {
+		t.Fatalf("length %v", got)
+	}
+	if adtsLength([]byte("ftypisom....")) != 0 {
+		t.Fatal("not ADTS is unknown")
 	}
 }

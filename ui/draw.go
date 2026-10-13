@@ -157,16 +157,28 @@ func (m *window) drawToolbar(cv *tk.Canvas) {
 }
 
 func (m *window) speakingLabel() string {
+	place := ""
+	if m.speech.state == speechPlaying && !m.speech.susu {
+		place = clock(m.position())
+		if m.speech.length > 0 {
+			place += " / " + clock(m.speech.length)
+		}
+		place += "  "
+	}
+	keys := "  "
+	if canSeek(m.speech.player) {
+		keys = "  < > 5s  "
+	}
 	switch {
 	case m.speech.state == speechIdle:
-	case m.speech.paused:
-		return "⏸ paused  r resumes  R stops"
 	case m.speech.susu:
 		return "♪ susu reads it  R stops"
+	case m.speech.paused:
+		return "⏸ paused  " + place + "r resumes" + keys + "R stops"
 	case m.speech.state == speechPreparing:
 		return "◌ getting the voice  r pauses  R stops"
 	default:
-		return "♪ reading aloud  r pauses  R stops"
+		return "♪ reading  " + place + "r pauses" + keys + "R stops"
 	}
 	return ""
 }
@@ -811,6 +823,7 @@ func helpLines() [][2]string {
 		{"o", "open the answer's chart or image in the system viewer (:image N for another)"},
 		{"r", "read it aloud; while reading, r pauses and r again resumes"},
 		{"R", "stop reading aloud"},
+		{"< >", "while reading: 5 seconds back or on (:seek +10, :seek 1:20 for more)"},
 		{"S", "share the conversation: asks first, then copies a public link anyone can open"},
 		{"mouse", "the row under the answer: click Copy, Share, Read aloud (Pause, Resume, Stop) or a code block; ⧉ Copy on a block's top edge copies that block"},
 		{"#", "Speaking"},

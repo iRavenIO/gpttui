@@ -283,6 +283,10 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 		return m.readAloud()
 	case "R":
 		return m.readStop()
+	case "<":
+		return m.seek(-seekStep, false)
+	case ">":
+		return m.seek(seekStep, false)
 	case "s":
 		return m.stop()
 	case "S":

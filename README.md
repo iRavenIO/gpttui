@@ -132,10 +132,14 @@ Under the selected answer a row shows what you can do with it: `y` Copy,
 click them too.
 
 While an answer is read aloud, `r` pauses it and `r` again goes on from the
-same place (`:pause`, `:resume`); `R` stops it (`:silence`). Other programs
+same place (`:pause`, `:resume`); `R` stops it (`:silence`). `<` and `>` go
+5 seconds back or on, `:seek +10`, `:seek -30` or `:seek 1:20` anywhere; the
+top bar shows the place and the length (`0:12 / 0:47`). Moving needs mpv or
+ffplay (afplay cannot start inside the audio). Other programs
 can do the same through `gpttui player`: `status` says idle, preparing,
 playing or paused (and whether you or a tool paused it), `pause` pauses what
-plays, `play` goes on only after a `player pause`, never after a pause made
+plays (`--json` adds the place and length in seconds), `play` goes on only
+after a `player pause`, never after a pause made
 in the window. It talks to the window over a socket only you can reach
 (`run/control.sock` in gpttui's data folder). What susu reads
 (`read_aloud = susu`) is in susu's queue and cannot be paused by gpttui.

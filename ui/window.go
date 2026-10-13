@@ -128,7 +128,8 @@ type window struct {
 	helpTop int
 
 	// read aloud
-	speech speech
+	speech     speech
+	controlCmd tea.Cmd // what control left to run
 
 	// what the last View placed, for the mouse
 	hits  []hit
@@ -561,7 +562,11 @@ func (m *window) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.speechUpdate(msg)
 	case controlMsg:
 		msg.reply <- m.control(msg.cmd)
-		return m, nil
+		cmd := m.controlCmd
+		m.controlCmd = nil
+		return m, cmd
+	case speechTickMsg:
+		return m, m.speechTicked(msg)
 	case renamedMsg:
 		return m, m.renamed(msg)
 	case deletedMsg:

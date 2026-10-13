@@ -201,6 +201,12 @@ status line. susu runs `susu say TEXT`. `r` while reading pauses and resumes,
 `R` stops: pausing freezes the player (SIGSTOP) and resuming continues it
 (SIGCONT), one way for every player. A pause asked while the voice is still
 being fetched starts the player frozen. susu's reading cannot be paused here.
+Seeking (`<` `>` 5 s, `:seek +N|-N|M:SS`): the window keeps the place (where
+the player last started or paused, plus the time it has run since) and
+starts the player again there (mpv `--start=S`, ffplay `-ss S`; afplay
+cannot, so it says so). Moved while paused, no player runs until resume,
+which starts at the new place; past the end stops. The length is counted
+from the ADTS frames (1024 samples each); not ADTS means no length shown.
 
 Control (package `control`): the window listens on `<data>/run/control.sock`
 (folder 0700, socket 0600), one JSON line in, one out: `{"cmd":"status|pause|play"}`

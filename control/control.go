@@ -43,12 +43,16 @@ type Request struct {
 // Reply is the window's answer. Changed says whether the request paused or
 // played something; By is set while paused.
 type Reply struct {
-	State   string `json:"state"`
-	By      string `json:"by,omitempty"`
-	Player  string `json:"player,omitempty"` // "chatgpt" or "susu"
-	Changed bool   `json:"changed"`
-	Window  bool   `json:"window"`
-	Error   string `json:"error,omitempty"`
+	State  string `json:"state"`
+	By     string `json:"by,omitempty"`
+	Player string `json:"player,omitempty"` // "chatgpt" or "susu"
+	// Position and Length are seconds into the audio and its length (0
+	// unknown), while ChatGPT's voice plays or is paused.
+	Position float64 `json:"position,omitempty"`
+	Length   float64 `json:"length,omitempty"`
+	Changed  bool    `json:"changed"`
+	Window   bool    `json:"window"`
+	Error    string  `json:"error,omitempty"`
 }
 
 // ErrNoWindow is Ask's answer when no gpttui window is open.

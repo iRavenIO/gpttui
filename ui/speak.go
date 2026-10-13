@@ -5,8 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"gitlab.com/koushamad/gpttui/control"
@@ -14,9 +16,11 @@ import (
 
 // Read aloud: "chatgpt" plays ChatGPT's own voice (Backend.Speak) with the
 // first player found; "susu" hands the words to susu. r again pauses it and
-// resumes it, R stops it. Pausing freezes the player (SIGSTOP) and resuming
-// lets it go on (SIGCONT): one way for every player. What susu reads is in
-// susu's queue and cannot be paused here.
+// resumes it, R stops it, < and > go 5 s back and on. Pausing freezes the
+// player (SIGSTOP) and resuming lets it go on (SIGCONT): one way for every
+// player. Seeking starts the player again at the new place (mpv --start,
+// ffplay -ss); afplay cannot start inside a file. What susu reads is in
+// susu's queue and cannot be paused or moved here.
 
 // playersFor lists the players to try, in order; the file's name goes
 // last. Only players that decode AAC: pw-play and paplay use libsndfile,
@@ -113,15 +117,100 @@ type speech struct {
 	susu   bool   // susu reads it: no pause here
 	paused bool   // while preparing too: the player then starts paused
 	by     string // who paused it: control.ByYou or control.ByTool
+
+	player []string      // the player's command, to start it again at a place
+	at     time.Duration // the place when the player last started or paused
+	since  time.Time     // when the player last went on; zero while paused
+	length time.Duration // the audio's length; 0 when unknown
+	tick   int           // the tick that redraws the place; older ones stop
+}
+
+// seekStep is how far < and > move.
+const seekStep = 5 * time.Second
+
+// playerArgs is the command that plays file from place at.
+func playerArgs(player []string, file string, at time.Duration) []string {
+	args := append([]string{}, player...)
+	if at > 0 {
+		sec := strconv.FormatFloat(at.Seconds(), 'f', 3, 64)
+		switch player[0] {
+		case "mpv":
+			args = append(args, "--start="+sec)
+		case "ffplay":
+			args = append(args, "-ss", sec)
+		}
+	}
+	return append(args, file)
+}
+
+func canSeek(player []string) bool {
+	return len(player) > 0 && (player[0] == "mpv" || player[0] == "ffplay")
+}
+
+// adtsLength is how long ADTS AAC audio plays: 1024 samples a frame. 0 when
+// data is not ADTS.
+func adtsLength(data []byte) time.Duration {
+	rates := []int{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
+	samples, rate := 0, 0
+	for i := 0; i+7 <= len(data); {
+		if data[i] != 0xFF || data[i+1]&0xF0 != 0xF0 {
+			return 0
+		}
+		ri := int(data[i+2]>>2) & 0x0F
+		n := int(data[i+3]&0x03)<<11 | int(data[i+4])<<3 | int(data[i+5])>>5
+		if ri >= len(rates) || n < 7 {
+			return 0
+		}
+		if rate != 0 && rate != rates[ri] {
+			return 0
+		}
+		rate = rates[ri]
+		samples += (int(data[i+6]&0x03) + 1) * 1024
+		i += n
+	}
+	if rate == 0 {
+		return 0
+	}
+	return time.Duration(samples) * time.Second / time.Duration(rate)
+}
+
+// position is the place being read now.
+func (m *window) position() time.Duration {
+	p := m.speech.at
+	if !m.speech.since.IsZero() {
+		p += m.now().Sub(m.speech.since)
+	}
+	if m.speech.length > 0 && p > m.speech.length {
+		p = m.speech.length
+	}
+	return max(p, 0)
 }
 
 // speechMsg is what a step of reading aloud reports.
 type speechMsg struct {
-	gen   int
-	proc  process
-	file  string
-	ended bool
-	err   error
+	gen    int
+	proc   process
+	file   string
+	length time.Duration
+	ended  bool
+	err    error
+}
+
+// speechTickMsg redraws the place being read.
+type speechTickMsg struct{ gen, tick int }
+
+// speechTick starts the one tick that redraws the place while it plays.
+func (m *window) speechTick() tea.Cmd {
+	m.speech.tick++
+	gen, tick := m.speech.gen, m.speech.tick
+	return tea.Tick(time.Second/2, func(time.Time) tea.Msg { return speechTickMsg{gen, tick} })
+}
+
+func (m *window) speechTicked(msg speechTickMsg) tea.Cmd {
+	if msg.gen != m.speech.gen || msg.tick != m.speech.tick || m.speech.state != speechPlaying || m.speech.paused {
+		return nil
+	}
+	return m.speechTick()
 }
 
 // readAloud starts reading the selected answer, or pauses or resumes what
@@ -162,7 +251,7 @@ func (m *window) readAloud() tea.Cmd {
 	if err != nil {
 		return m.fail(err)
 	}
-	m.speech.state = speechPreparing
+	m.speech.state, m.speech.player = speechPreparing, player
 	b, sys, cid, mid, voice := m.b, m.sys, m.thread.ID, msg.ID, m.voice
 	return func() tea.Msg {
 		audio, err := b.Speak(cid, mid, voice)
@@ -173,13 +262,13 @@ func (m *window) readAloud() tea.Cmd {
 		if err != nil {
 			return speechMsg{gen: gen, err: err}
 		}
-		args := append(append([]string{}, player[1:]...), file)
-		p, err := sys.Start(player[0], args...)
+		args := playerArgs(player, file, 0)
+		p, err := sys.Start(args[0], args[1:]...)
 		if err != nil {
 			sys.Remove(file)
 			return speechMsg{gen: gen, err: err}
 		}
-		return speechMsg{gen: gen, proc: p, file: file}
+		return speechMsg{gen: gen, proc: p, file: file, length: adtsLength(audio)}
 	}
 }
 
@@ -226,15 +315,101 @@ func (m *window) speechUpdate(msg speechMsg) tea.Cmd {
 		m.speech = speech{gen: m.speech.gen}
 		return m.fail(msg.err)
 	}
-	m.speech.state, m.speech.proc, m.speech.file = speechPlaying, msg.proc, msg.file
+	m.speech.state, m.speech.proc, m.speech.file, m.speech.length = speechPlaying, msg.proc, msg.file, msg.length
+	m.speech.at = 0
 	if m.speech.paused {
 		msg.proc.Pause()
+	} else {
+		m.speech.since = m.now()
 	}
-	p, gen := msg.proc, msg.gen
+	return tea.Batch(m.waitPlayer(), m.speechTick())
+}
+
+// waitPlayer reports when the player ends.
+func (m *window) waitPlayer() tea.Cmd {
+	p, gen := m.speech.proc, m.speech.gen
 	return func() tea.Msg {
 		err := p.Wait()
 		return speechMsg{gen: gen, ended: true, err: err}
 	}
+}
+
+// seek moves the place being read by d (absolute: to d).
+func (m *window) seek(d time.Duration, absolute bool) tea.Cmd {
+	switch {
+	case m.speech.state == speechIdle:
+		return m.say("Nothing is being read aloud", true)
+	case m.speech.susu:
+		return m.say("susu reads this one: it cannot be moved in gpttui", true)
+	case m.speech.state == speechPreparing:
+		return m.say("Wait until the voice plays", true)
+	case !canSeek(m.speech.player):
+		return m.say("Moving needs mpv or ffplay; "+m.speech.player[0]+" cannot start inside the audio", true)
+	}
+	to := m.position() + d
+	if absolute {
+		to = d
+	}
+	to = max(to, 0)
+	if m.speech.length > 0 && to >= m.speech.length {
+		m.stopSpeaking()
+		return m.say("Reached the end", false)
+	}
+	// the old player ends; its end is dropped by the new gen. While paused
+	// no new one starts: resume starts it at the new place.
+	if m.speech.proc != nil {
+		m.speech.proc.Kill()
+	}
+	m.speech.gen++
+	m.speech.proc, m.speech.at, m.speech.since = nil, to, time.Time{}
+	if m.speech.paused {
+		return m.say("At "+clock(to)+" (paused)", false)
+	}
+	return tea.Batch(m.playFrom(to), m.say("At "+clock(to), false))
+}
+
+// playFrom starts the player at place to.
+func (m *window) playFrom(to time.Duration) tea.Cmd {
+	args := playerArgs(m.speech.player, m.speech.file, to)
+	p, err := m.sys.Start(args[0], args[1:]...)
+	if err != nil {
+		m.stopSpeaking()
+		return m.fail(err)
+	}
+	m.speech.proc, m.speech.at, m.speech.since = p, to, m.now()
+	return tea.Batch(m.waitPlayer(), m.speechTick())
+}
+
+// clock is d as m:ss.
+func clock(d time.Duration) string {
+	s := int(d.Round(time.Second) / time.Second)
+	return fmt.Sprintf("%d:%02d", s/60, s%60)
+}
+
+// parsePlace reads :seek's argument: +10, -5 (seconds, relative), 80 or
+// 1:20 (absolute).
+func parsePlace(s string) (d time.Duration, absolute bool, ok bool) {
+	sign := 0
+	switch {
+	case strings.HasPrefix(s, "+"):
+		sign, s = 1, s[1:]
+	case strings.HasPrefix(s, "-"):
+		sign, s = -1, s[1:]
+	}
+	min, sec, hasMin := strings.Cut(s, ":")
+	if !hasMin {
+		min, sec = "0", s
+	}
+	mn, err1 := strconv.Atoi(min)
+	sc, err2 := strconv.ParseFloat(sec, 64)
+	if err1 != nil || err2 != nil || mn < 0 || sc < 0 || (hasMin && sc >= 60) {
+		return 0, false, false
+	}
+	d = time.Duration(mn)*time.Minute + time.Duration(sc*float64(time.Second))
+	if sign == 0 {
+		return d, true, true
+	}
+	return time.Duration(sign) * d, false, true
 }
 
 // readStop is R: stop reading aloud.
@@ -263,8 +438,7 @@ func (m *window) resumeSpeaking() tea.Cmd {
 	if !m.speech.paused {
 		return nil
 	}
-	m.resume()
-	return m.say("Reading aloud again", false)
+	return tea.Batch(m.resume(), m.say("Reading aloud again", false))
 }
 
 // pause freezes the player; while the voice is still on its way, the
@@ -273,14 +447,21 @@ func (m *window) pause(by string) {
 	if m.speech.proc != nil {
 		m.speech.proc.Pause()
 	}
+	m.speech.at, m.speech.since = m.position(), time.Time{}
 	m.speech.paused, m.speech.by = true, by
 }
 
-func (m *window) resume() {
-	if m.speech.proc != nil {
-		m.speech.proc.Resume()
-	}
+func (m *window) resume() tea.Cmd {
 	m.speech.paused, m.speech.by = false, ""
+	if m.speech.proc == nil {
+		if m.speech.state == speechPlaying && m.speech.file != "" {
+			return m.playFrom(m.speech.at) // moved while paused
+		}
+		return nil
+	}
+	m.speech.proc.Resume()
+	m.speech.since = m.now()
+	return m.speechTick()
 }
 
 // controlMsg is a request from another program (control.Listen); the
@@ -302,7 +483,7 @@ func (m *window) control(cmd string) control.Reply {
 		}
 	case control.Play:
 		if m.speech.paused && m.speech.by == control.ByTool {
-			m.resume()
+			m.controlCmd = m.resume() // the window runs it (Update)
 			changed = true
 		}
 	}
@@ -320,6 +501,8 @@ func (m *window) control(cmd string) control.Reply {
 	r.Player = "chatgpt"
 	if m.speech.susu {
 		r.Player = "susu"
+	} else if m.speech.state == speechPlaying {
+		r.Position, r.Length = m.position().Seconds(), m.speech.length.Seconds()
 	}
 	if cmd == control.Pause && !changed && r.State != control.Paused {
 		r.Error = "susu reads this one; it cannot be paused in gpttui"

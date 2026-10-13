@@ -32,6 +32,7 @@ var commands = []struct{ name, args, help string }{
 	{"pause", "", "pause reading aloud (also r)"},
 	{"resume", "", "go on reading aloud after a pause (also r)"},
 	{"silence", "", "stop reading aloud (also R)"},
+	{"seek", "PLACE", "move what is read aloud: +10 or -5 seconds, or to 1:20 (also < and >, 5 s)"},
 	{"stop", "", "stop the answer being written (also s)"},
 	{"share", "", "make a public link to this conversation and copy it; asks first (also S)"},
 	{"unshare", "", "remove the last link made in this window; asks first"},
@@ -319,6 +320,15 @@ func (m *window) execute(line string) tea.Cmd {
 		return m.resumeSpeaking()
 	case "silence":
 		return m.readStop()
+	case "seek":
+		if len(p.args) != 1 {
+			return m.say(":seek takes a place: +10, -5 or 1:20", true)
+		}
+		d, abs, ok := parsePlace(p.args[0])
+		if !ok {
+			return m.say(":seek takes a place: +10, -5 or 1:20", true)
+		}
+		return m.seek(d, abs)
 	case "stop":
 		return m.stop()
 	case "share":
