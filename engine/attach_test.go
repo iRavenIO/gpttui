@@ -270,3 +270,17 @@ func TestUploadReadyWithoutUploadRequest(t *testing.T) {
 		t.Fatalf("a file type with no upload request never became ready: %v", err)
 	}
 }
+
+// Text that lands in another editor of the page (an answer's writing
+// block) must fail at once, not wait for a Send button that never comes.
+func TestSendRefusesTextOutsideComposer(t *testing.T) {
+	f := newFakePage(t)
+	e := f.engine()
+	f.mu.Lock()
+	f.focusElse = true
+	f.mu.Unlock()
+	_, err := e.Send("hello", nil)
+	if err == nil || !strings.Contains(err.Error(), "did not reach the ChatGPT message box") {
+		t.Fatalf("err = %v", err)
+	}
+}

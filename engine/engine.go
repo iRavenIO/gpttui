@@ -806,6 +806,13 @@ func (e *Engine) submit(text string, files []string, stopped <-chan struct{}) (e
 		if _, err := e.c.call("Input.insertText", map[string]any{"text": text}, 10*time.Second); err != nil {
 			return err
 		}
+		// The keys go wherever the page's focus is: make sure the text is
+		// in the message box and not in another editor of the page.
+		if s, err := e.composerState(); err != nil {
+			return err
+		} else if s.Text == 0 {
+			return errors.New("the text did not reach the ChatGPT message box")
+		}
 	}
 	// The Send button enables a moment after the text lands.
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {

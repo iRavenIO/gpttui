@@ -144,16 +144,21 @@ func (e *Engine) attach(paths []string, stopped <-chan struct{}) error {
 
 // composerDirty says whether the composer holds text or file tiles.
 func (e *Engine) composerDirty() (bool, error) {
+	s, err := e.composerState()
+	return s.Tiles > 0 || s.Text > 0, err
+}
+
+// composerState counts the composer's file tiles and the letters of its text.
+func (e *Engine) composerState() (s struct{ Tiles, Text int }, err error) {
 	raw, err := e.c.eval(composerStateJS, 5*time.Second)
 	if err != nil {
-		return false, err
+		return s, err
 	}
 	var js string
-	var s struct{ Tiles, Text int }
 	if json.Unmarshal(raw, &js) != nil || json.Unmarshal([]byte(js), &s) != nil {
-		return false, errors.New("could not read the ChatGPT message box")
+		return s, errors.New("could not read the ChatGPT message box")
 	}
-	return s.Tiles > 0 || s.Text > 0, nil
+	return s, nil
 }
 
 // clearAttached takes every file off the composer and empties its text,

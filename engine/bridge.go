@@ -83,8 +83,10 @@ const formJS = `([...document.querySelectorAll('form')].find(f=>f.getBoundingCli
 // login button present.
 const readyJS = `JSON.stringify({rs:document.readyState,host:location.host,cf:/just a moment/i.test(document.title||''),composer:!!document.querySelector('#prompt-textarea,form [contenteditable="true"]'),login:!!document.querySelector('[data-testid="login-button"],a[href*="/auth/login"]')})`
 
-// focusJS puts the cursor in the composer.
-const focusJS = `(()=>{const vis=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"]')].find(x=>x.getBoundingClientRect().width>0);const e=vis||` + composerJS + `||document.querySelector('#prompt-textarea');if(!e)return false;e.focus();return true})()`
+// focusJS puts the cursor in the composer: only an editor inside the
+// composer's form. An answer can hold its own editor (a writing block,
+// measured live 2026-10-13), and text typed there never reaches Send.
+const focusJS = `(()=>{const f=` + formJS + `;const vis=f&&[...f.querySelectorAll('#prompt-textarea,[contenteditable="true"]')].find(x=>x.getBoundingClientRect().width>0);const e=vis||` + composerJS + `;if(!e)return false;e.focus();return document.activeElement===e})()`
 
 // composerStateJS counts the file tiles on the composer and its text.
 const composerStateJS = `(()=>{const c=` + composerJS + `;const f=` + formJS + `;return JSON.stringify({tiles:f?f.querySelectorAll('[aria-label^="Remove "]').length:0,text:c?c.innerText.trim().length:0})})()`
@@ -129,8 +131,9 @@ func routeJS(path string) string {
 	return `(()=>{const want=` + q + `;if(location.pathname+location.search===want)return 'here';const a=[...document.querySelectorAll('a[href='+JSON.stringify(want)+']')].find(a=>a.getBoundingClientRect().width>0);if(a){a.click();return 'link'}history.pushState(history.state,'',want);dispatchEvent(new PopStateEvent('popstate',{state:history.state}));return 'pushed'})()`
 }
 
-// composerJS finds the composer (a ProseMirror contenteditable in the form).
-const composerJS = `((` + formJS + `||document).querySelector('[contenteditable="true"]')||document.querySelector('#prompt-textarea[contenteditable="true"]')||document.querySelector('.ProseMirror[contenteditable="true"]'))`
+// composerJS finds the composer (a ProseMirror contenteditable in the
+// form), never another editor of the page such as a writing block.
+const composerJS = `((` + formJS + `)?.querySelector('[contenteditable="true"]')||document.querySelector('#prompt-textarea[contenteditable="true"]'))`
 
 // clearComposerJS empties the composer. ChatGPT keeps a draft per chat, and
 // Start Voice is only shown while the composer is empty.

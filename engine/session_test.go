@@ -51,6 +51,7 @@ type fakePage struct {
 	tiles      int      // file tiles on the composer
 	removed    int      // tiles taken off
 	inserted   []string // text given to Input.insertText
+	focusElse  bool     // the page's focus is in another editor (a writing block)
 }
 
 func newFakePage(t *testing.T) *fakePage {
@@ -182,6 +183,9 @@ func (f *fakePage) dom(method string, params json.RawMessage) map[string]any {
 		var p struct{ Text string }
 		json.Unmarshal(params, &p)
 		f.inserted = append(f.inserted, p.Text)
+		if !f.focusElse {
+			f.composer += p.Text
+		}
 	}
 	return map[string]any{}
 }
@@ -230,7 +234,12 @@ func (f *fakePage) eval(expr string) (any, bool) {
 		return true, true
 	case strings.HasPrefix(expr, "(()=>{const g=window.__gu||"):
 		return f.uploadState(), true
-	case expr == focusJS || expr == clickSendJS:
+	case expr == focusJS:
+		return true, true
+	case expr == clickSendJS:
+		f.mu.Lock()
+		f.composer = "" // the message went out
+		f.mu.Unlock()
 		return true, true
 	case expr == clearComposerJS:
 		f.mu.Lock()
