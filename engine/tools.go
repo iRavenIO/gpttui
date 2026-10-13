@@ -126,6 +126,9 @@ func (e *Engine) pickTool(name string) error {
 		return err
 	}
 	if err := e.realClick(menuItemJS(title), 3*time.Second); err != nil {
+		if name == "research" {
+			return ErrNoResearch
+		}
 		return fmt.Errorf("the tools menu has no %q: %w", title, err)
 	}
 	// the page puts a token for the tool into the message box

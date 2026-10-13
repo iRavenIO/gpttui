@@ -48,6 +48,7 @@ type Thread struct {
 	Gizmo     string // the project (g-p-...) or GPT the chat belongs to, or ""
 	Messages  []Message
 	Sources   map[string]Source // pages the answers cite, by ref (see sources.go)
+	Research  *Research         `json:",omitempty"` // the last deep research, if any (see research.go)
 }
 
 type Model struct{ Slug, Title, Description string }

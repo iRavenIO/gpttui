@@ -23,12 +23,27 @@ false when seen), next to `Dictate` and `Start Voice`. No Study or Canvas
 entry exists for this account. Not measured: what a picked tool looks like in
 the composer (chip, how to remove it), and whether Thinking toggles.
 
-## Deep research (not measured yet)
+## Deep research (measured live 2026-10-13, Free account)
 
 Offered only in a normal chat; `ask --temp --tool research` is refused at
-once. The answer stream ends with a short "research has started" reply, so
-`ask --tool research` then polls the conversation (every 30 s, up to `--wait`,
-default 45 min) for the next assistant message with text and returns it as
-`answer` with `"research":"done"`. A timeout error names the conversation;
-`show ID --raw` prints ChatGPT's own JSON to learn how the report is stored
-(it may be hidden or of another content type, which `show` skips).
+once. The pick leaves `[$deep-research](app://connector_openai_deep_research)`
+in front of the question. The model calls the Deep Research App
+(`api_tool.call_tool`, path `/Deep Research App/start`), and the stream ends
+with a short "Deep Research has started ..." reply.
+
+The research is not a message of the conversation. It lives in the app's
+tool message, as a JSON string at `metadata.chatgpt_sdk.widget_state`
+(`attribution_id` `connector_openai_deep_research`): `status` ("completed"
+when done), `plan` (title, steps), `research_started_at`,
+`research_stopped_at` and `report_message`, an assistant message whose
+`content.parts` hold the report and whose `metadata.citations` mark spans
+like `【19†L16-L24】` by rune index (`start_ix`, `end_ix`) with the page's
+title and url. No other status values were seen yet: anything with fail,
+error, cancel, abort or expire counts as failed, the rest as running.
+
+gpttui reads it into `Thread.Research` (state running, done or failed,
+report with citations as `[n](url)` links, sources) and shows the report as
+an assistant message after the start reply. `ask --tool research` polls the
+conversation every 30 s (never reloading the page) until the research is
+done, up to `--wait` (default 45 min). `show ID --raw` prints ChatGPT's own
+JSON.

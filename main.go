@@ -252,18 +252,19 @@ func ask(args []string) {
 				return err
 			}
 		}
+		sent := time.Now()
 		events, err := e.Send(text, files)
 		if err != nil {
 			return err
 		}
 		// Text is the whole answer so far: print only what is new.
 		out := struct {
-			ConversationID string `json:"conversation_id"`
-			Title          string `json:"title"`
-			Answer         string `json:"answer"`
-			Research       string `json:"research,omitempty"` // --tool research: "done" or "running"
+			ConversationID string          `json:"conversation_id"`
+			Title          string          `json:"title"`
+			Answer         string          `json:"answer"`
+			Research       string          `json:"research,omitempty"` // --tool research: "done"
+			Sources        []engine.Source `json:"sources,omitempty"`  // the pages the report cites
 		}{ConversationID: *chat}
-		var lastMsg string
 		for ev := range events {
 			if ev.Kind == "error" {
 				return ev.Err
@@ -275,32 +276,28 @@ func ask(args []string) {
 				out.Title = ev.Title
 			}
 			out.Answer = ev.Text
-			if ev.MessageID != "" {
-				lastMsg = ev.MessageID
-			}
 			if ev.Kind == "done" {
 				break
 			}
 		}
-		if research && out.ConversationID != "" {
-			// The stream ends with "research started"; the report comes later
-			// as another message of the conversation.
-			have := 0
-			if t, err := e.Thread(out.ConversationID); err == nil {
-				have = len(t.Messages)
-				for i, m := range t.Messages {
-					if m.ID == lastMsg {
-						have = i + 1
-					}
-				}
+		if research {
+			// The stream ends with "research has started"; the report comes
+			// later, in the research app's state (engine/research.go).
+			if out.ConversationID == "" {
+				return errors.New("ChatGPT did not say which conversation the deep research is in")
 			}
-			m, err := e.WaitReport(out.ConversationID, have, *wait, func(d time.Duration) {
+			r, err := e.WaitReport(out.ConversationID, sent, *wait, func(d time.Duration, r *engine.Research) {
 				fmt.Fprintf(os.Stderr, "gpttui: deep research is running (%d min)\n", int(d.Minutes()))
 			})
 			if err != nil {
 				return err
 			}
-			out.Answer, out.Research = m.Text, "done"
+			out.Answer, out.Research, out.Sources = r.Report, r.State, r.Sources
+			if *asJSON {
+				return printJSON(out)
+			}
+			fmt.Println(out.Answer)
+			return nil
 		}
 		// The answer carries ChatGPT's widget tags; the window turns them
 		// into markdown, so the command line does too (sources give the

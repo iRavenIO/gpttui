@@ -79,7 +79,8 @@ func parseThread(id, body string) (Thread, error) {
 			Parts []json.RawMessage `json:"parts"`
 		} `json:"content"`
 		Metadata struct {
-			Hidden      bool `json:"is_visually_hidden_from_conversation"`
+			Hidden      bool            `json:"is_visually_hidden_from_conversation"`
+			SDK         json.RawMessage `json:"chatgpt_sdk"`
 			Attachments []struct {
 				Name string  `json:"name"`
 				Mime string  `json:"mime_type"`
@@ -126,7 +127,14 @@ func parseThread(id, body string) (Thread, error) {
 	var (
 		pending    []Image
 		pendingMsg *wireMessage // the first tool message that made pending
+		report     *Message     // a research report, shown after the next reply
 	)
+	addReport := func() {
+		if report != nil {
+			th.Messages = append(th.Messages, *report)
+			report = nil
+		}
+	}
 	flush := func() {
 		if len(pending) > 0 {
 			th.Messages = append(th.Messages, Message{ID: pendingMsg.ID, Role: "assistant", Created: parseTime(pendingMsg.CreateTime), Images: pending})
@@ -140,6 +148,18 @@ func parseThread(id, body string) (Thread, error) {
 		}
 		role := m.Author.Role
 		if role == "tool" {
+			if r, ok := parseResearch(m.Metadata.SDK, parseTime(m.CreateTime)); ok {
+				th.Research = r
+				report = nil
+				if r.Report != "" {
+					at := r.Stopped
+					if at.IsZero() {
+						at = r.Created
+					}
+					report = &Message{ID: m.ID, Role: "assistant", Text: r.Report, Created: at}
+				}
+				continue
+			}
 			for _, x := range m.Metadata.Result.Messages {
 				if x.Type != "image" {
 					continue
@@ -196,8 +216,12 @@ func parseThread(id, body string) (Thread, error) {
 			flush()
 		}
 		th.Messages = append(th.Messages, Message{ID: m.ID, Role: role, Text: text, Created: parseTime(m.CreateTime), Attachments: files, Images: images})
+		if role == "assistant" {
+			addReport()
+		}
 	}
 	flush()
+	addReport()
 	return th, nil
 }
 
