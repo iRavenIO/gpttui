@@ -1163,3 +1163,27 @@ func TestADTSLength(t *testing.T) {
 		t.Fatal("not ADTS is unknown")
 	}
 }
+
+// A narrow window shows one pane: opening a chat shows the chat, h goes back.
+func TestNarrowOpenShowsChat(t *testing.T) {
+	b := &fakeBackend{convs: sampleConvs(3)}
+	m, _, _ := newTest(t, b)
+	m.Update(tea.WindowSizeMsg{Width: 70, Height: 24})
+	if m.focus != paneList || !strings.Contains(m.View(), "Chats") {
+		t.Fatal("the list first")
+	}
+	keys(m, "enter")
+	if m.focus != paneChat || strings.Contains(m.View(), " Chats ") {
+		t.Fatalf("the opened chat alone:\n%s", m.View())
+	}
+	keys(m, "h")
+	if m.focus != paneList || !strings.Contains(m.View(), " Chats ") {
+		t.Fatal("h goes back to the list")
+	}
+	// a wide window keeps both panes and the focus where it was
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	keys(m, "j", "enter")
+	if m.focus != paneList {
+		t.Fatal("wide: the focus stays on the list")
+	}
+}

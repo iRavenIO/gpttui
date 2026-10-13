@@ -1080,6 +1080,10 @@ func (m *window) opened(msg threadMsg) tea.Cmd {
 	m.msgSel = len(m.thread.Messages) - 1
 	m.follow, m.scroll = true, 0
 	if !after {
+		// a narrow window shows one pane: the opened chat, not the list (h goes back)
+		if m.narrow() && m.focus == paneList {
+			m.focus = paneChat
+		}
 		m.titleFromList()
 		return nil
 	}
