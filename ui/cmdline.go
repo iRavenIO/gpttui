@@ -28,7 +28,10 @@ var commands = []struct{ name, args, help string }{
 	{"voice", "[NAME]", "the voice for reading aloud; alone, show it"},
 	{"copy", "[N]", "copy the selected answer, or its code block N (also y, Ny)"},
 	{"image", "[N]", "open the selected answer's picture N (the first) in the viewer (also o)"},
-	{"read", "", "read the selected answer aloud, or stop (also r)"},
+	{"read", "", "read the selected answer aloud; while reading, pause or resume (also r)"},
+	{"pause", "", "pause reading aloud (also r)"},
+	{"resume", "", "go on reading aloud after a pause (also r)"},
+	{"silence", "", "stop reading aloud (also R)"},
 	{"stop", "", "stop the answer being written (also s)"},
 	{"share", "", "make a public link to this conversation and copy it; asks first (also S)"},
 	{"unshare", "", "remove the last link made in this window; asks first"},
@@ -307,6 +310,15 @@ func (m *window) execute(line string) tea.Cmd {
 		return m.openImage(n - 1)
 	case "read":
 		return m.readAloud()
+	case "pause":
+		return m.pauseSpeaking()
+	case "resume":
+		if !m.speech.paused {
+			return m.say("Nothing is paused", true)
+		}
+		return m.resumeSpeaking()
+	case "silence":
+		return m.readStop()
 	case "stop":
 		return m.stop()
 	case "share":

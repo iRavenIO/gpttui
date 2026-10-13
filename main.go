@@ -32,6 +32,8 @@ const usage = `gpttui: ChatGPT in the terminal
   gpttui models [--json]   the models this account can use
   gpttui share ID [--json] make a public link to a conversation (anyone with it can read it)
   gpttui unshare SHARE_ID  remove a link made by share
+  gpttui player status|pause|play [--json]
+                           reading aloud in the open window: ask, pause, play again
   gpttui stop              shut the hidden browser down
   gpttui version
 `
@@ -79,6 +81,8 @@ func main() {
 		share(args)
 	case "unshare":
 		unshare(args)
+	case "player":
+		player(args)
 	case "stop":
 		// The window owns the engine while it is open; q in the window stops it.
 		if engine.WindowOpen() {

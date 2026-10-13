@@ -559,6 +559,9 @@ func (m *window) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.say("Model: "+msg.slug, false)
 	case speechMsg:
 		return m, m.speechUpdate(msg)
+	case controlMsg:
+		msg.reply <- m.control(msg.cmd)
+		return m, nil
 	case renamedMsg:
 		return m, m.renamed(msg)
 	case deletedMsg:

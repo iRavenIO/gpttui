@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"gitlab.com/koushamad/gpttui/control"
 	"gitlab.com/koushamad/gpttui/engine"
 	"gitlab.com/koushamad/gpttui/ui"
 	"gitlab.com/koushamad/gpttui/web"
@@ -61,6 +62,7 @@ func runWindow() error {
 	return ui.Run(backend{e}, ui.Options{
 		Log:         logf,
 		ReadAloud:   cfg["read_aloud"],
+		ControlPath: control.Path(engine.DataDir()),
 		Voice:       cfg["voice"],
 		HistoryPath: filepath.Join(engine.DataDir(), "cmd_history"),
 		CachePath:   cachePath(),

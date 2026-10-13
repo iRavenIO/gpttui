@@ -281,6 +281,8 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 		return m.copyCode(0)
 	case "r":
 		return m.readAloud()
+	case "R":
+		return m.readStop()
 	case "s":
 		return m.stop()
 	case "S":

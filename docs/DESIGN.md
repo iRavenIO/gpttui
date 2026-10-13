@@ -197,7 +197,17 @@ Read aloud: setting `read_aloud = chatgpt|susu` (default chatgpt). chatgpt
 plays `Engine.Speak` audio with the first player found: macOS afplay, mpv,
 ffplay; Linux mpv, ffplay (`-nodisp -autoexit -loglevel quiet`). The aac
 goes to a temp file, deleted after; a player that fails says so in the
-status line. susu runs `susu say TEXT`.
+status line. susu runs `susu say TEXT`. `r` while reading pauses and resumes,
+`R` stops: pausing freezes the player (SIGSTOP) and resuming continues it
+(SIGCONT), one way for every player. A pause asked while the voice is still
+being fetched starts the player frozen. susu's reading cannot be paused here.
+
+Control (package `control`): the window listens on `<data>/run/control.sock`
+(folder 0700, socket 0600), one JSON line in, one out: `{"cmd":"status|pause|play"}`
+-> `{"state":"idle|preparing|playing|paused","by":"you|tool","player":"chatgpt|susu","changed":bool,"window":true}`.
+`play` resumes only a pause made by `pause` (by = tool); a pause made in the
+window stays. `gpttui player status|pause|play [--json]` is the client; no
+window means idle. Meant for susu (later): pause before it speaks, play after.
 
 One page-busy state covers opening a conversation, a new chat and an
 answer being written; sending, opening and new chat are refused with a
@@ -217,6 +227,7 @@ gpttui ask [--temp] [--chat ID] TEXT   send, print the answer as it streams (pla
 gpttui list [--json]   conversations (the saved list when read < 60 s ago)
 gpttui show ID [--json]
 gpttui models [--json]
+gpttui player status|pause|play [--json]   reading aloud in the open window
 gpttui stop            shut the hidden browser down
 gpttui version
 ```

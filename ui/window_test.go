@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"gitlab.com/koushamad/gpttui/control"
 	tk "gitlab.com/koushamad/tuikit/ui"
 )
 
@@ -137,8 +138,12 @@ type fakeProc struct {
 	done    chan struct{}
 	once    sync.Once
 	killed  bool
+	paused  bool
 	waitErr error
 }
+
+func (p *fakeProc) Pause() error  { p.paused = true; return nil }
+func (p *fakeProc) Resume() error { p.paused = false; return nil }
 
 func (p *fakeProc) Wait() error { <-p.done; return p.waitErr }
 func (p *fakeProc) Kill() error {
@@ -637,8 +642,16 @@ func TestReadAloudChatGPT(t *testing.T) {
 		t.Fatal("no speaking indicator")
 	}
 	keys(m, "r")
+	if !sys.procs[0].paused || !m.speech.paused || !strings.Contains(m.View(), "paused") {
+		t.Fatal("r again pauses")
+	}
+	keys(m, "r")
+	if sys.procs[0].paused || m.speech.paused || sys.procs[0].killed {
+		t.Fatal("r a third time resumes")
+	}
+	keys(m, "R")
 	if !sys.procs[0].killed || m.speech.state != speechIdle {
-		t.Fatal("r again stops")
+		t.Fatal("R stops")
 	}
 	if len(sys.removed) == 0 || sys.removed[0] != "/tmp/fake.aac" {
 		t.Fatalf("temp file not removed: %v", sys.removed)
@@ -970,5 +983,72 @@ func quits(cmd tea.Cmd) bool {
 		return ok
 	case <-time.After(300 * time.Millisecond):
 		return false
+	}
+}
+
+func TestReadAloudControl(t *testing.T) {
+	b := &fakeBackend{convs: sampleConvs(1)}
+	m, sys, _ := newTest(t, b)
+	sys.have["mpv"] = true
+	if r := m.control(control.Pause); r.State != control.Idle || r.Changed {
+		t.Fatalf("idle pause %+v", r)
+	}
+	keys(m, "enter", "l", "r")
+	if r := m.control(control.Status); r.State != control.Playing || r.Player != "chatgpt" {
+		t.Fatalf("status %+v", r)
+	}
+	r := m.control(control.Pause)
+	if !r.Changed || r.State != control.Paused || r.By != control.ByTool || !sys.procs[0].paused {
+		t.Fatalf("pause %+v", r)
+	}
+	if r := m.control(control.Play); !r.Changed || r.State != control.Playing || sys.procs[0].paused {
+		t.Fatalf("play %+v", r)
+	}
+	// a pause made in the window is not undone by a request
+	keys(m, "r")
+	if r := m.control(control.Play); r.Changed || r.State != control.Paused || r.By != control.ByYou || !sys.procs[0].paused {
+		t.Fatalf("play over the window's pause %+v", r)
+	}
+	keys(m, "r", "R")
+	if r := m.control(control.Status); r.State != control.Idle {
+		t.Fatalf("after R %+v", r)
+	}
+}
+
+func TestReadAloudPausedWhilePreparing(t *testing.T) {
+	b := &fakeBackend{convs: sampleConvs(1)}
+	m, sys, _ := newTest(t, b)
+	sys.have["mpv"] = true
+	keys(m, "enter", "l")
+	cmd := m.readAloud() // the voice is still on its way
+	if r := m.control(control.Pause); !r.Changed || r.State != control.Paused {
+		t.Fatalf("pause while preparing %+v", r)
+	}
+	m.speechUpdate(cmd().(speechMsg))
+	if !sys.procs[0].paused {
+		t.Fatal("the player must start paused")
+	}
+	m.control(control.Play)
+	if sys.procs[0].paused {
+		t.Fatal("play resumes it")
+	}
+	m.stopSpeaking()
+}
+
+func TestReadAloudSusuNoPause(t *testing.T) {
+	b := &fakeBackend{convs: sampleConvs(1)}
+	m, sys, _ := newTest(t, b)
+	m.opts.ReadAloud = "susu"
+	keys(m, "enter", "l", "r")
+	if r := m.control(control.Pause); r.Changed || r.Error == "" || r.Player != "susu" {
+		t.Fatalf("susu pause %+v", r)
+	}
+	keys(m, "r")
+	if m.speech.paused || !m.bad {
+		t.Fatal("r cannot pause what susu reads")
+	}
+	keys(m, "R")
+	if !sys.procs[0].killed || m.speech.state != speechIdle {
+		t.Fatal("R stops it")
 	}
 }

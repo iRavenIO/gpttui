@@ -22,6 +22,8 @@ gpttui projects ...      projects (see "Projects and Library" below)
 gpttui library ...       the Library (see "Projects and Library" below)
 gpttui share ID [--json] make a public link to a conversation (anyone with it can read it)
 gpttui unshare SHARE_ID  remove a link made by share
+gpttui player status|pause|play [--json]
+                         reading aloud in the open window: ask, pause, play again
 gpttui stop              shut the hidden browser down
 gpttui version
 ```
@@ -128,6 +130,15 @@ leaves. `o` opens the selected answer's chart in the system viewer
 Under the selected answer a row shows what you can do with it: `y` Copy,
 `S` Share, `r` Read aloud and `1y` `2y` for its code blocks. The mouse can
 click them too.
+
+While an answer is read aloud, `r` pauses it and `r` again goes on from the
+same place (`:pause`, `:resume`); `R` stops it (`:silence`). Other programs
+can do the same through `gpttui player`: `status` says idle, preparing,
+playing or paused (and whether you or a tool paused it), `pause` pauses what
+plays, `play` goes on only after a `player pause`, never after a pause made
+in the window. It talks to the window over a socket only you can reach
+(`run/control.sock` in gpttui's data folder). What susu reads
+(`read_aloud = susu`) is in susu's queue and cannot be paused by gpttui.
 
 - `S` shares the conversation with ChatGPT's public link. It asks first
   ("Make a public link anyone can open? y/n"), then copies the link.

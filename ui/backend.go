@@ -99,6 +99,7 @@ type ModelSetter interface {
 // Options are the window's settings.
 type Options struct {
 	ReadAloud   string          // "chatgpt" (default) or "susu"
+	ControlPath string          // the socket other programs control reading aloud on; "" none
 	Voice       string          // ChatGPT's read aloud voice ("" means the account's)
 	Model       string          // the model shown in the status line at start
 	HistoryPath string          // the ":" line's history ("" keeps none)

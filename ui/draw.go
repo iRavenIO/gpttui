@@ -157,11 +157,16 @@ func (m *window) drawToolbar(cv *tk.Canvas) {
 }
 
 func (m *window) speakingLabel() string {
-	switch m.speech.state {
-	case speechPreparing:
-		return "◌ getting the voice  r stops"
-	case speechPlaying:
-		return "♪ reading aloud  r stops"
+	switch {
+	case m.speech.state == speechIdle:
+	case m.speech.paused:
+		return "⏸ paused  r resumes  R stops"
+	case m.speech.susu:
+		return "♪ susu reads it  R stops"
+	case m.speech.state == speechPreparing:
+		return "◌ getting the voice  r pauses  R stops"
+	default:
+		return "♪ reading aloud  r pauses  R stops"
 	}
 	return ""
 }
@@ -804,9 +809,10 @@ func helpLines() [][2]string {
 		{"1y .. 9y", "copy its code block N (the number shown on the box's top edge)"},
 		{"] [", "walk to the next or previous code block of the chat; y or enter copies it, esc leaves"},
 		{"o", "open the answer's chart or image in the system viewer (:image N for another)"},
-		{"r", "read it aloud; r again stops"},
+		{"r", "read it aloud; while reading, r pauses and r again resumes"},
+		{"R", "stop reading aloud"},
 		{"S", "share the conversation: asks first, then copies a public link anyone can open"},
-		{"mouse", "the row under the answer: click Copy, Share, Read aloud or a code block; ⧉ Copy on a block's top edge copies that block"},
+		{"mouse", "the row under the answer: click Copy, Share, Read aloud (Pause, Resume, Stop) or a code block; ⧉ Copy on a block's top edge copies that block"},
 		{"#", "Speaking"},
 		{"d", "dictate: speak, d again puts the words into the composer to edit and send"},
 		{"ctrl-d", "the same in the composer"},

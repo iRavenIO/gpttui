@@ -3,9 +3,11 @@ package ui
 import (
 	"os"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"gitlab.com/koushamad/gpttui/control"
 	tk "gitlab.com/koushamad/tuikit/ui"
 )
 
@@ -36,6 +38,25 @@ func Run(b Backend, opts Options) error {
 			case <-finished:
 			}
 		}()
+	}
+	if opts.ControlPath != "" {
+		closeControl, err := control.Listen(opts.ControlPath, func(cmd string) control.Reply {
+			reply := make(chan control.Reply, 1)
+			go p.Send(controlMsg{cmd, reply})
+			select {
+			case r := <-reply:
+				return r
+			case <-time.After(3 * time.Second):
+				return control.Reply{Error: "the window did not answer"}
+			}
+		})
+		if err != nil {
+			if opts.Log != nil {
+				opts.Log("control socket: %v", err)
+			}
+		} else {
+			defer closeControl()
+		}
 	}
 	_, err := p.Run()
 	m.stopSpeaking()
