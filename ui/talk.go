@@ -268,7 +268,7 @@ func (m *window) voiceKey(k tea.KeyMsg) tea.Cmd {
 	case ":":
 		m.openCmdline("")
 	case "q":
-		return m.quit()
+		return m.say(quitHint, false)
 	default:
 		if k.Type == tea.KeyRunes {
 			return m.say("Voice mode: m mutes, v or esc ends", false)

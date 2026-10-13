@@ -614,7 +614,7 @@ func (s *projectsSection) key(k tea.KeyMsg) tea.Cmd {
 	key := k.String()
 	switch key {
 	case "q":
-		return m.quit()
+		return m.say(quitHint, false)
 	case "r":
 		return tea.Batch(m.say("Loading the projects...", false), s.reload())
 	case "n":

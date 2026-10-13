@@ -118,7 +118,7 @@ history), `y` copies the answer, `Y` its last code block, `2y` code block 2,
 `r` reads the answer aloud (again stops it), `s` stops the answer, `:` the
 command line (`:new`, `:temp`, `:open`, `:model`, `:voice`, `:copy`,
 `:read`, `:share`, `:unshare`, `:dictate`, `:talk`, `:quit`), `?` every
-key, `q` quits.
+key, `:q` (or ctrl-c) quits; `q` alone does not.
 
 `]` and `[` walk the code blocks of the chat (they select the block's
 message and scroll to it); `y` or Enter copies the block you walked to, Esc

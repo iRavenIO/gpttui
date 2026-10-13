@@ -589,7 +589,7 @@ func (s *librarySection) key(k tea.KeyMsg) tea.Cmd {
 	case "ctrl+r":
 		return tea.Batch(s.reload(), s.loadUsage(), s.loadDirs())
 	case "q":
-		return m.quit()
+		return m.say(quitHint, false)
 	}
 	return nil
 }

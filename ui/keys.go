@@ -172,8 +172,10 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 		m.walk.on = false
 	}
 	switch key {
-	case "q", "ctrl+c":
+	case "ctrl+c":
 		return m.quit()
+	case "q":
+		return m.say(quitHint, false)
 	case "?":
 		m.popup, m.helpTop = popHelp, 0
 	case ":":
@@ -290,6 +292,10 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 	}
 	return nil
 }
+
+// quitHint answers a q alone: gpttui closes only by :q (or ctrl-c), so a
+// slip of the hand does not close it.
+const quitHint = "To close gpttui type :q"
 
 func (m *window) quit() tea.Cmd {
 	m.stopSpeaking()

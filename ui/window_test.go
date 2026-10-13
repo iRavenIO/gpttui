@@ -937,3 +937,38 @@ func TestPlayerErrorIsShown(t *testing.T) {
 		t.Fatalf("status %q", m.status)
 	}
 }
+
+// q alone must not close gpttui (a slip of the hand); :q and ctrl-c do.
+func TestQAloneDoesNotQuit(t *testing.T) {
+	m, _, _ := newTest(t, &fakeBackend{})
+	if quits(m.key(keyMsg("q"))) {
+		t.Error("q alone closed gpttui")
+	}
+	if !quits(m.key(tea.KeyMsg{Type: tea.KeyCtrlC})) {
+		t.Error("ctrl-c did not close gpttui")
+	}
+}
+
+// quits says whether cmd (or a command of its batch) ends the program.
+func quits(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	got := make(chan tea.Msg, 1)
+	go func() { got <- cmd() }()
+	select {
+	case msg := <-got:
+		if b, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range b {
+				if quits(c) {
+					return true
+				}
+			}
+			return false
+		}
+		_, ok := msg.(tea.QuitMsg)
+		return ok
+	case <-time.After(300 * time.Millisecond):
+		return false
+	}
+}

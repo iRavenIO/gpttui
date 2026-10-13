@@ -43,7 +43,7 @@ var commands = []struct{ name, args, help string }{
 	{"search", "[TEXT]", "filter the conversations by title (also /)"},
 	{"reload", "", "load the conversations again"},
 	{"help", "", "every key and command (also ?)"},
-	{"quit", "", "leave gpttui (also q, :q)"},
+	{"quit", "", "leave gpttui (also :q, ctrl-c)"},
 }
 
 // tools are the page's tools ":tool" can choose.

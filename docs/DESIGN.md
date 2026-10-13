@@ -190,7 +190,7 @@ Keys (normal mode; `i` or Tab goes to the composer, Esc back):
 `r` read the selected answer aloud (again stops it), `s` stop generating,
 `/` search conversations, `:` command line (tuikit/cmdline: `:new`,
 `:temp`, `:open TITLE`, `:model SLUG`, `:voice NAME`, `:copy [N]`,
-`:read`, `:quit`), `?` full help, `q` quit. Mouse: click a conversation to
+`:read`, `:quit`), `?` full help, `:q` quit (not `q` alone). Mouse: click a conversation to
 open, click a message to select it. Copy goes through tuikit/clip.
 
 Read aloud: setting `read_aloud = chatgpt|susu` (default chatgpt). chatgpt

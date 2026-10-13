@@ -816,7 +816,7 @@ func helpLines() [][2]string {
 		{"#", "Window"},
 		{":", "command line: tab completes, ↑↓ history"},
 		{"?", "this help"},
-		{"q  ctrl-c", "quit"},
+		{":q  ctrl-c", "quit (q alone does not, so a slip of the hand cannot close gpttui)"},
 		{"mouse", "click a conversation to open it, a message to select it, an action under the answer, the composer to write; the wheel scrolls"},
 		{"#", "Commands"},
 	}
