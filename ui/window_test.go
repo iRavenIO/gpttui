@@ -642,15 +642,17 @@ func TestReadAloudChatGPT(t *testing.T) {
 		t.Fatal("no speaking indicator")
 	}
 	keys(m, "r")
-	if !sys.procs[0].paused || !m.speech.paused || !strings.Contains(m.View(), "paused") {
+	// pausing ends the player, never freezes it: a frozen stream stops all
+	// sound in PipeWire
+	if sys.procs[0].paused || !sys.procs[0].killed || !m.speech.paused || !strings.Contains(m.View(), "paused") {
 		t.Fatal("r again pauses")
 	}
 	keys(m, "r")
-	if sys.procs[0].paused || m.speech.paused || sys.procs[0].killed {
-		t.Fatal("r a third time resumes")
+	if len(sys.procs) != 2 || sys.procs[1].paused || m.speech.paused || sys.started[1][0] != "ffplay" {
+		t.Fatalf("r a third time resumes: %v", sys.started)
 	}
 	keys(m, "R")
-	if !sys.procs[0].killed || m.speech.state != speechIdle {
+	if !sys.procs[1].killed || m.speech.state != speechIdle {
 		t.Fatal("R stops")
 	}
 	if len(sys.removed) == 0 || sys.removed[0] != "/tmp/fake.aac" {
@@ -998,15 +1000,15 @@ func TestReadAloudControl(t *testing.T) {
 		t.Fatalf("status %+v", r)
 	}
 	r := m.control(control.Pause)
-	if !r.Changed || r.State != control.Paused || r.By != control.ByTool || !sys.procs[0].paused {
+	if !r.Changed || r.State != control.Paused || r.By != control.ByTool || !sys.procs[0].killed {
 		t.Fatalf("pause %+v", r)
 	}
-	if r := m.control(control.Play); !r.Changed || r.State != control.Playing || sys.procs[0].paused {
+	if r := m.control(control.Play); !r.Changed || r.State != control.Playing || len(sys.procs) != 2 {
 		t.Fatalf("play %+v", r)
 	}
 	// a pause made in the window is not undone by a request
 	keys(m, "r")
-	if r := m.control(control.Play); r.Changed || r.State != control.Paused || r.By != control.ByYou || !sys.procs[0].paused {
+	if r := m.control(control.Play); r.Changed || r.State != control.Paused || r.By != control.ByYou || !sys.procs[1].killed || len(sys.procs) != 2 {
 		t.Fatalf("play over the window's pause %+v", r)
 	}
 	keys(m, "r", "R")
@@ -1025,12 +1027,32 @@ func TestReadAloudPausedWhilePreparing(t *testing.T) {
 		t.Fatalf("pause while preparing %+v", r)
 	}
 	m.speechUpdate(cmd().(speechMsg))
-	if !sys.procs[0].paused {
-		t.Fatal("the player must start paused")
+	if !sys.procs[0].killed || sys.procs[0].paused || m.speech.proc != nil {
+		t.Fatal("the player must not play (nor be frozen) while paused")
 	}
 	m.control(control.Play)
-	if sys.procs[0].paused {
-		t.Fatal("play resumes it")
+	if len(sys.procs) != 2 || sys.procs[1].killed {
+		t.Fatal("play starts it")
+	}
+	m.stopSpeaking()
+}
+
+// afplay cannot start inside a file: it is frozen and let go on.
+func TestReadAloudAfplayFreezes(t *testing.T) {
+	b := &fakeBackend{convs: sampleConvs(1)}
+	m, sys, _ := newTest(t, b)
+	keys(m, "enter", "l")
+	m.speech.player = []string{"afplay"}
+	m.speech.state, m.speech.file = speechPlaying, "/tmp/fake.aac"
+	p, _ := sys.Start("afplay", "/tmp/fake.aac")
+	m.speech.proc = p
+	m.pause(control.ByYou)
+	if !sys.procs[0].paused || sys.procs[0].killed {
+		t.Fatal("afplay is frozen")
+	}
+	m.resume()
+	if sys.procs[0].paused || len(sys.procs) != 1 {
+		t.Fatal("afplay goes on")
 	}
 	m.stopSpeaking()
 }

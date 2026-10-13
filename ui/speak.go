@@ -16,11 +16,14 @@ import (
 
 // Read aloud: "chatgpt" plays ChatGPT's own voice (Backend.Speak) with the
 // first player found; "susu" hands the words to susu. r again pauses it and
-// resumes it, R stops it, < and > go 5 s back and on. Pausing freezes the
-// player (SIGSTOP) and resuming lets it go on (SIGCONT): one way for every
-// player. Seeking starts the player again at the new place (mpv --start,
-// ffplay -ss); afplay cannot start inside a file. What susu reads is in
-// susu's queue and cannot be paused or moved here.
+// resumes it, R stops it, < and > go 5 s back and on. Pausing ends the
+// player and keeps the place; resuming starts it again there (mpv --start,
+// ffplay -ss), the same way seeking does. A frozen player (SIGSTOP) must not
+// be left behind: PipeWire waits for its stream every cycle, and all sound
+// on that output stops while it is frozen. Only afplay, which cannot start
+// inside a file and plays through CoreAudio (no shared graph), is frozen
+// (SIGSTOP) and let go on (SIGCONT). What susu reads is in susu's queue and
+// cannot be paused or moved here.
 
 // playersFor lists the players to try, in order; the file's name goes
 // last. Only players that decode AAC: pw-play and paplay use libsndfile,
@@ -317,12 +320,17 @@ func (m *window) speechUpdate(msg speechMsg) tea.Cmd {
 	}
 	m.speech.state, m.speech.proc, m.speech.file, m.speech.length = speechPlaying, msg.proc, msg.file, msg.length
 	m.speech.at = 0
-	if m.speech.paused {
-		msg.proc.Pause()
-	} else {
+	if !m.speech.paused {
 		m.speech.since = m.now()
+		return tea.Batch(m.waitPlayer(), m.speechTick())
 	}
-	return tea.Batch(m.waitPlayer(), m.speechTick())
+	if canSeek(m.speech.player) {
+		msg.proc.Kill() // paused while preparing: resume starts it at 0
+		m.speech.proc = nil
+		return nil
+	}
+	msg.proc.Pause()
+	return m.waitPlayer()
 }
 
 // waitPlayer reports when the player ends.
@@ -441,13 +449,20 @@ func (m *window) resumeSpeaking() tea.Cmd {
 	return tea.Batch(m.resume(), m.say("Reading aloud again", false))
 }
 
-// pause freezes the player; while the voice is still on its way, the
-// player starts frozen.
+// pause ends the player and keeps the place (afplay: freezes it); while
+// the voice is still on its way, the player starts paused.
 func (m *window) pause(by string) {
-	if m.speech.proc != nil {
-		m.speech.proc.Pause()
-	}
 	m.speech.at, m.speech.since = m.position(), time.Time{}
+	if m.speech.proc != nil {
+		if canSeek(m.speech.player) {
+			// its end is dropped by the new gen; resume starts it again
+			m.speech.proc.Kill()
+			m.speech.gen++
+			m.speech.proc = nil
+		} else {
+			m.speech.proc.Pause()
+		}
+	}
 	m.speech.paused, m.speech.by = true, by
 }
 
