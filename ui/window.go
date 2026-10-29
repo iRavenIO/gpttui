@@ -99,6 +99,7 @@ type window struct {
 	selArea   int
 	topMsg    int // the messages at the top and bottom of the chat as last drawn, -1 for none
 	botMsg    int
+	ansMemo   map[ansKey]ansRows // the answers' rows, kept between frames (answerRows)
 
 	// the page, and the answer being streamed
 	busy    pageState // what holds the page now

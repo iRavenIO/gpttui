@@ -622,29 +622,43 @@ how good Persian looks is decided by what it falls back to.
 
 ## Scrolling the chat (2026-10-29)
 
-`j` and `k` step through the chat by message, but a message taller than the
-screen is scrolled a line at a time before the step moves on, so that no
-text is passed over. Bringing the message a step lands on into view
-(`revealed`, ui/draw.go) follows two rules:
+`j` `k` and the arrow keys step through the chat by message, and a message
+taller than the screen is scrolled a line at a time before the step moves
+on, so no text is passed over. What that means for the view (`revealed`,
+ui/draw.go) is one rule: **a step scrolls as little as it can, and never
+against the way the reader is going.** Nothing at all while any part of the
+selected message is on the screen; otherwise just enough to bring the edge
+the reader arrives at onto the edge of the screen: the message's last row
+to the top going up, its first row to the bottom going down. So every press
+moves one line, or the two that cross the blank line between messages,
+wherever the messages begin and end.
 
-- **Never against the way the reader is going.** `k` only ever scrolls up
-  and `j` only ever down. The one rule used to serve both directions, so
-  going up onto a tall message aligned its *beginning* to the top of the
-  screen and threw the reader forward over everything they had not read —
-  a 60-line answer vanished in one keypress.
-- **Move as little as possible.** A tall message already partly on the
-  screen keeps the place and is scrolled line by line from there; one
-  stepped onto from off the screen shows the edge the reader arrives at:
-  its end going up, its beginning going down.
+Aligning the message to the screen instead, as it first did, jumped: a
+whole question at once at every message boundary, and going up onto a long
+answer it showed that answer's *beginning*, throwing the reader forward
+over the 60 lines they had not read yet.
 
 Jumping to a code block with `]` and `[` is not a step and keeps its free
-movement (`revealAny`) — it has to be able to scroll either way.
+movement (`revealAny`): it has to be able to scroll either way, and to
+show as much of the block as the screen holds.
 
 Once the reader has scrolled away from the selected message with the wheel,
 `ctrl-d`/`ctrl-u` or `pgup`/`pgdown`, the selection is off the screen; the
 next `j` or `k` then carries on from the message at the top or bottom of
 what is on the screen (`offScreen`, `topMsg`, `botMsg`) instead of pulling
 the view back to where the selection was left.
+
+**The rows are kept between frames** (`answerRows`). Laying an answer out is
+what a frame costs (the markdown rows, which block each row belongs to, the
+direction of every paragraph), and it depends on nothing but the answer's
+text and the width, so a scroll or a selection cannot change it. Laying the
+whole thread out again for every repeat of a held key cost 16 ms a frame on
+a 30-exchange chat and 50 ms on a hundred; the keyboard repeats faster than
+that, so the window fell behind and carried on scrolling after the key was
+let go. Keeping the rows makes a keypress 0.8 ms there and 1.8 ms on a
+hundred exchanges, and flat in the length of the chat. One slot per answer
+and width, so a streamed answer replaces its own rows as it grows instead of
+filling the memo with every chunk.
 
 ## Out of scope
 

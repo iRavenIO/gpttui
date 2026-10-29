@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"hash/fnv"
 	"strings"
 	"time"
 	"unicode"
@@ -412,7 +413,7 @@ func (m *window) layoutMessages(msgs []Message, w int, writing bool, actionsAt i
 			continue
 		}
 		if hasText {
-			out = append(out, m.answerLines(i, m.display(msg.Text), w)...)
+			out = append(out, m.answerRows(i, m.display(msg.Text), w)...)
 		}
 		own := len(msg.Images) + len(m.webImages(i))
 		next := own // the picture number of the next card's picture
@@ -437,6 +438,50 @@ func (m *window) layoutMessages(msgs []Message, w int, writing bool, actionsAt i
 		}
 	}
 	return out
+}
+
+// ansKey is one answer at one width: what answerRows keeps its rows under.
+type ansKey struct {
+	msg, w int
+	mode   tk.Mode // ":rtl shape" or "off"
+}
+
+type ansRows struct {
+	hash uint64 // of the text the rows were laid out from
+	rows []chatLine
+}
+
+// ansMemoMax is how many answers' rows are kept before the lot is dropped.
+const ansMemoMax = 400
+
+// answerRows is answerLines, kept from one frame to the next. Laying an
+// answer out is what a frame costs (its markdown rows, which block each
+// row belongs to, the direction of every paragraph), and it depends on
+// nothing but the text and the width, so a scroll, a selection or a
+// streamed chunk of another message does not change it. Without this, a key
+// held down on a long chat lays the whole thread out again for every repeat
+// of the key; the window falls behind the keyboard and carries on scrolling
+// after the key is let go.
+//
+// One slot per answer and width: an answer being streamed replaces its own
+// rows as it grows rather than filling the memo with every chunk.
+func (m *window) answerRows(i int, text string, w int) []chatLine {
+	key := ansKey{msg: i, w: w, mode: tk.CurrentMode()}
+	h := fnv.New64a()
+	h.Write([]byte(text))
+	sum := h.Sum64()
+	if got, ok := m.ansMemo[key]; ok && got.hash == sum {
+		return got.rows
+	}
+	rows := m.answerLines(i, text, w)
+	if len(m.ansMemo) >= ansMemoMax {
+		m.ansMemo = nil
+	}
+	if m.ansMemo == nil {
+		m.ansMemo = map[ansKey]ansRows{}
+	}
+	m.ansMemo[key] = ansRows{hash: sum, rows: rows}
+	return rows
 }
 
 // answerLines is the markdown of answer i as rows at width w, the code
@@ -683,39 +728,33 @@ func (m *window) settleScroll(lines []chatLine, area int) int {
 }
 
 // revealed is the scroll that brings the selected message, lines first to
-// last, into view. While the reader steps through the chat (revealUp and
-// revealDown) the view moves as little as it can and never against the way
-// they are going: a message taller than the screen that is already partly
-// on it keeps the place and is then scrolled line by line, and one the step
-// lands on from off the screen shows the edge the reader arrives at — its
-// end going up, its beginning going down. Showing the beginning either way
-// used to throw a reader going up over everything they had not read.
+// last, into view.
+//
+// A step (revealUp, revealDown) scrolls as little as it can: nothing at all
+// while any part of the message is on the screen, and otherwise just enough
+// to bring the edge the reader arrives at onto the edge of the screen: the
+// message's last row to the top going up, its first row to the bottom going
+// down. So k and j scroll a line at a time wherever the messages begin and
+// end, up or down. Aligning the message instead jumped: a whole short
+// question at once, and a long answer going up threw the reader forward
+// over everything they had not read.
+//
+// A jump that is not a step (revealAny: walking to a code block) shows as
+// much of the message as the screen holds, from wherever it comes.
 func (m *window) revealed(first, last, area int) int {
-	shown := last >= m.scroll && first < m.scroll+area
-	want := m.scroll
-	switch {
-	case last-first+1 > area: // taller than the screen
-		switch {
-		case shown && m.reveal != revealAny:
-			return m.scroll
-		case m.reveal == revealUp:
-			want = last - area + 1
-		default:
-			want = first - 1
-		}
-	case first-1 < m.scroll: // its top is above the screen
-		want = first - 1
-	case last >= m.scroll+area: // its end is below it
-		want = last - area + 1
-	}
-	want = max(0, want)
 	switch m.reveal {
 	case revealUp:
-		return min(m.scroll, want)
+		return max(0, min(m.scroll, last))
 	case revealDown:
-		return max(m.scroll, want)
+		return max(0, max(m.scroll, first-area+1))
 	}
-	return want
+	switch {
+	case first-1 < m.scroll || last-first+1 > area:
+		return max(0, first-1)
+	case last >= m.scroll+area:
+		return last - area + 1
+	}
+	return m.scroll
 }
 
 // drawLine draws one row of the chat and, for a row of an answer, returns

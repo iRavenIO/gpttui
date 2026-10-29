@@ -579,10 +579,15 @@ func tallChat(t *testing.T) *window {
 	return m
 }
 
-// TestScrollKeepsThePlace walks the whole chat with k and then with j. Each
-// step may scroll at most a screen, and never against the way it is going:
-// moving onto a message taller than the screen used to jump to its
-// beginning, throwing the reader over everything they had not read.
+// maxStep is how far one press of k or j may scroll: a line, or the two
+// that cross the blank line between two messages. Anything more is a jump.
+const maxStep = 2
+
+// TestScrollKeepsThePlace walks the whole chat with k and then with j. Every
+// step scrolls at most maxStep lines and never against the way it is going:
+// stepping onto a message used to align it to the screen, which jumped a
+// short question at once and, going up onto a long answer, threw the reader
+// forward over everything they had not read.
 func TestScrollKeepsThePlace(t *testing.T) {
 	m := tallChat(t)
 	for i := 0; i < 400; i++ {
@@ -592,8 +597,8 @@ func TestScrollKeepsThePlace(t *testing.T) {
 		if m.scroll > was {
 			t.Fatalf("k scrolled down, %d to %d", was, m.scroll)
 		}
-		if was-m.scroll > m.selArea {
-			t.Fatalf("k skipped %d lines (%d to %d), the screen holds %d", was-m.scroll, was, m.scroll, m.selArea)
+		if was-m.scroll > maxStep {
+			t.Fatalf("k jumped %d lines (%d to %d), sel %d", was-m.scroll, was, m.scroll, m.msgSel)
 		}
 	}
 	if m.scroll != 0 || m.msgSel != 0 {
@@ -606,12 +611,38 @@ func TestScrollKeepsThePlace(t *testing.T) {
 		if m.scroll < was {
 			t.Fatalf("j scrolled up, %d to %d", was, m.scroll)
 		}
-		if m.scroll-was > m.selArea {
-			t.Fatalf("j skipped %d lines (%d to %d), the screen holds %d", m.scroll-was, was, m.scroll, m.selArea)
+		if m.scroll-was > maxStep {
+			t.Fatalf("j jumped %d lines (%d to %d), sel %d", m.scroll-was, was, m.scroll, m.msgSel)
 		}
 	}
 	if !m.follow || m.msgSel != len(m.thread.Messages)-1 {
 		t.Fatalf("j reaches the end: sel %d follow %t", m.msgSel, m.follow)
+	}
+}
+
+// TestScrollingLaysNothingOutAgain: a key held down must not cost a layout
+// of the whole thread per repeat, or the window falls behind the keyboard
+// and carries on scrolling after the key is let go. The answers' rows are
+// kept between frames, so scrolling and selecting add no work.
+func TestScrollingLaysNothingOutAgain(t *testing.T) {
+	m := tallChat(t)
+	kept := len(m.ansMemo)
+	if kept == 0 {
+		t.Fatal("no rows were kept")
+	}
+	for i := 0; i < 60; i++ {
+		keys(m, "k")
+		m.View()
+	}
+	if len(m.ansMemo) != kept {
+		t.Fatalf("scrolling laid answers out again: %d rows kept, was %d", len(m.ansMemo), kept)
+	}
+	// a streamed chunk replaces that one answer's rows, not every answer's
+	last := len(m.thread.Messages) - 1
+	m.thread.Messages[last].Text += "\n\nand one more line"
+	m.View()
+	if len(m.ansMemo) != kept {
+		t.Fatalf("a streamed chunk changed %d kept rows, was %d", len(m.ansMemo), kept)
 	}
 }
 
