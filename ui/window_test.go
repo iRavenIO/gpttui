@@ -224,6 +224,25 @@ func drive(m *window, cmd tea.Cmd) {
 	}
 }
 
+// TestSidebarFitsTheTitles: the list was a quarter of the window capped at
+// 42 cells, so it cut the title of most chats even on a wide screen with
+// room to spare.
+func TestSidebarFitsTheTitles(t *testing.T) {
+	title := "Scrolling in the terminal keeps jumping"
+	b := &fakeBackend{convs: []Conversation{{ID: "c0", Title: title, Updated: time.Now()}}}
+	m, _, _ := newTest(t, b)
+	for _, w := range []int{100, 160, 220} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
+		if lw := m.listW(); lw < 34 || lw > m.w/2 {
+			t.Fatalf("window %d: list %d cells", w, lw)
+		}
+		v := stripANSI(m.View())
+		if w >= 160 && !strings.Contains(v, title) {
+			t.Fatalf("window %d (list %d): the title is cut\n%s", w, m.listW(), v)
+		}
+	}
+}
+
 func keys(m *window, s ...string) {
 	for _, k := range s {
 		drive(m, m.key(keyMsg(k)))
@@ -733,11 +752,17 @@ func TestMouse(t *testing.T) {
 	b := &fakeBackend{convs: sampleConvs(5)}
 	m, _, _ := newTest(t, b)
 	m.View()
-	// row y=4 is the second conversation (panel top at 1, the search row at
-	// 2, the conversations from 3)
-	drive(m, m.mouse(tea.MouseMsg{X: 5, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}))
+	// the conversations start at row 3 (panel top at 1, the search row at 2)
+	// and take listCellRows rows each, so the second one is at y=5, and its
+	// date row under it at y=6 opens the same chat
+	drive(m, m.mouse(tea.MouseMsg{X: 5, Y: 5, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}))
 	if m.thread.ID != "c1" {
 		t.Fatalf("click opened %q", m.thread.ID)
+	}
+	drive(m, m.mouse(tea.MouseMsg{X: 5, Y: 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}))
+	drive(m, m.mouse(tea.MouseMsg{X: 5, Y: 6, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}))
+	if m.thread.ID != "c1" {
+		t.Fatalf("a click on the date row of a chat opens it: %q", m.thread.ID)
 	}
 	// a click on the search row starts the search
 	drive(m, m.mouse(tea.MouseMsg{X: 5, Y: 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}))

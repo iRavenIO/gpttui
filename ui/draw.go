@@ -23,16 +23,26 @@ func (m *window) narrow() bool { return m.w < 90 }
 // side, in a narrow window or when b hid the list.
 func (m *window) onePane() bool { return m.narrow() || m.listOff }
 
+// listW is how wide the sidebar is. A quarter of the window capped at 42
+// cut the titles of most chats even on a wide screen, where there was room
+// to spare: a third, up to 56, shows a readable title and still leaves the
+// chat the larger half.
 func (m *window) listW() int {
 	if m.narrow() {
 		return m.w
 	}
-	return min(42, max(30, m.w/4))
+	return min(56, max(34, m.w/3))
 }
 
+// listCellRows is how many rows one chat takes in the sidebar: its title on
+// a row of its own, and under it when it was last used. One row each fitted
+// more chats on the screen, but the title shared the row with the date and
+// was cut, which is the thing a person reads the list for.
+const listCellRows = 2
+
 // listRows is how many conversations the sidebar shows: the panel's height
-// less its borders and the search row.
-func (m *window) listRows() int { return max(1, m.h-5) }
+// less its borders and the search row, in cells of listCellRows rows.
+func (m *window) listRows() int { return max(1, (m.h-5)/listCellRows) }
 
 // composerRows is how many rows the text to send takes (1 to 8).
 func (m *window) composerRows(width int) int {
@@ -218,18 +228,19 @@ func (m *window) drawList(cv *tk.Canvas, x, y, w, h int) {
 		cv.Text(x+max(0, (w-runewidth.StringWidth(msg))/2), y+h/2, msg, tk.Style{Faint: true}, w)
 		return
 	}
+	rows := max(1, h/listCellRows) // the chats that fit
 	m.listSel = max(0, min(m.listSel, len(v)-1))
 	if m.listSel < m.listTop {
 		m.listTop = m.listSel
 	}
-	if m.listSel >= m.listTop+h {
-		m.listTop = m.listSel - h + 1
+	if m.listSel >= m.listTop+rows {
+		m.listTop = m.listSel - rows + 1
 	}
-	m.listTop = max(0, min(m.listTop, len(v)-h))
-	for row := 0; row < h && m.listTop+row < len(v); row++ {
-		i := m.listTop + row
+	m.listTop = max(0, min(m.listTop, len(v)-rows))
+	for n := 0; n < rows && m.listTop+n < len(v); n++ {
+		i := m.listTop + n
 		c := m.convs[v[i]]
-		ly := y + row
+		ly := y + n*listCellRows
 		st := tk.Style{}
 		dateSt := tk.Style{Faint: true}
 		if i == m.listSel {
@@ -240,13 +251,12 @@ func (m *window) drawList(cv *tk.Canvas, x, y, w, h int) {
 				st = tk.Style{BG: m.theme.Sel()}
 				dateSt = tk.Style{BG: m.theme.Sel(), Faint: true}
 			}
-			cv.Fill(x, ly, w, 1, st)
+			// the whole cell is selected, both of its rows
+			cv.Fill(x, ly, w, listCellRows, st)
 		}
 		if c.ID == m.thread.ID && m.thread.ID != "" {
 			st.Bold = true
 		}
-		date := dateLabel(c.Updated)
-		dw := runewidth.StringWidth(date)
 		tx := x + 1
 		if m.isPinned(c) {
 			pin := tk.Style{FG: m.theme.Orange(), BG: st.BG}
@@ -256,15 +266,17 @@ func (m *window) drawList(cv *tk.Canvas, x, y, w, h int) {
 			cv.Text(tx, ly, "◆", pin, 1)
 			tx += 2
 		}
+		// the title has the row to itself, and when it was last used goes
+		// under it: a cut title tells you much less than a whole one
 		title := firstOf(strings.TrimSpace(c.Title), "New chat")
-		drawn, _ := visualFit(title, max(1, x+w-tx-dw-2))
+		drawn, _ := visualFit(title, max(1, x+w-tx-1))
 		drawRunes(cv, tx, ly, drawn, st)
-		if dw > 0 && w > 24 {
-			cv.Text(x+w-dw-1, ly, date, dateSt, dw)
+		if date := dateLong(c.Updated); date != "" {
+			cv.Text(x+2, ly+1, date, dateSt, max(1, w-3))
 		}
-		m.hits = append(m.hits, hit{x: x, y: ly, w: w, h: 1, kind: hitConv, index: i})
+		m.hits = append(m.hits, hit{x: x, y: ly, w: w, h: listCellRows, kind: hitConv, index: i})
 	}
-	if m.more && m.listTop+h >= len(v) {
+	if m.more && m.listTop+rows >= len(v) {
 		cv.TextRight(x, y+h-1, w-1, "↓ more", tk.Style{Faint: true})
 	}
 	m.hits = append(m.hits, hit{x: x, y: y, w: w, h: h, kind: hitList})
@@ -307,6 +319,32 @@ func drawRunes(cv *tk.Canvas, x, y int, s string, st tk.Style) {
 
 // dateLabel is a short date: the time today, the weekday this week, the
 // day this year, else the year.
+// dateLong is when a chat was last used, for the second row of its cell in
+// the sidebar: there is room there for the day and the time, where the one
+// row of before had to make do with "Wed".
+func dateLong(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	now, t := time.Now(), t.Local()
+	y1, m1, d1 := now.Date()
+	y2, m2, d2 := t.Date()
+	day := func() string {
+		switch {
+		case y1 == y2 && m1 == m2 && d1 == d2:
+			return "Today"
+		case now.AddDate(0, 0, -1).Format("2006-01-02") == t.Format("2006-01-02"):
+			return "Yesterday"
+		case now.Sub(t) < 6*24*time.Hour && now.After(t):
+			return t.Format("Monday")
+		case y1 == y2:
+			return t.Format("2 January")
+		}
+		return t.Format("2 January 2006")
+	}
+	return day() + " at " + t.Format("15:04")
+}
+
 func dateLabel(t time.Time) string {
 	if t.IsZero() {
 		return ""
