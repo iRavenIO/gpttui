@@ -114,17 +114,23 @@ gpttui library download ID [--out DIR]
   Charts and images are drawn inside the answer.
 - Bottom: the message box. Enter sends, Alt+Enter starts a new line.
 
-Keys: `j` `k` move, `gg` `G`, `h` `l` or Tab between panels, Enter opens,
+Keys: `j` `k` move, `gg` `G`, `h` `l` or Tab between panels, `b` hides or shows the list, dragging the mouse over the chat copies the text, Enter opens,
 `i` writes, Esc goes back, `n` new chat, `t` temporary chat (not kept in the
 history), `y` copies the answer, `Y` its last code block, `2y` code block 2,
 `r` reads the answer aloud (again stops it), `s` stops the answer, `:` the
 command line (`:new`, `:temp`, `:open`, `:model`, `:voice`, `:copy`,
-`:read`, `:share`, `:unshare`, `:dictate`, `:talk`, `:quit`), `?` every
+`:read`, `:share`, `:unshare`, `:dictate`, `:talk`, `:rtl`, `:quit`), `?` every
 key, `:q` (or ctrl-c) quits; `q` alone does not.
 
-`]` and `[` walk the code blocks of the chat (they select the block's
-message and scroll to it); `y` or Enter copies the block you walked to, Esc
-leaves. `o` opens the selected answer's chart in the system viewer
+Copying a block: every block of an answer can be copied on its own — a code
+block, a table, a list, a quote, a heading, a paragraph. The row under the
+answer numbers them (`1y`, `2y`, … with what each one is), `]` and `[` walk
+them (they select the block's message and scroll to it; `y` or Enter copies
+the one you walked to, Esc leaves), and `:copy` takes a number, or a kind:
+`:copy table`, `:copy code 2`, `:copy list`. What lands on the clipboard is
+the markdown, so a table pastes as a table and a list as a list; a table can
+also be copied as cells for a spreadsheet with `:copy table 1 tsv`. `y`
+alone still copies the whole answer and `Y` its last code block. `o` opens the selected answer's chart in the system viewer
 (`xdg-open`, `open` on macOS), `:image N` another one.
 
 Under the selected answer a row shows what you can do with it: `y` Copy,
@@ -236,6 +242,27 @@ terminal with neither, or inside tmux, one line stands in:
 screen, one at a time, and kept in `<data dir>/images/<file id>.png`.
 `GPTTUI_IMAGES=kitty|sixel|off` forces the choice. `images = off` in the
 settings draws only that line and fetches nothing.
+
+## Persian, Arabic and Hebrew
+
+Terminals do not lay out the Arabic script: they neither join the letters of
+a word nor put a right-to-left line in reading order. gpttui does both
+itself, so a Persian answer reads properly and keeps everything an English
+one has — headings bold, lists indented, links underlined and clickable,
+every line flush to the right margin — and dragging over part of a line
+copies those words, the right way round, ready to paste.
+
+How *good* it looks is down to your font, which gpttui cannot help with: a
+monospace font with no Arabic in it (JetBrains Mono, most coding fonts)
+leaves the terminal to fall back glyph by glyph, and the result is whatever
+it falls back to. If Persian looks cramped or badly weighted beside the
+Latin text, name an Arabic font you like as a fallback in your terminal's
+config — in foot, `font=JetBrainsMono Nerd Font:size=9, Noto Sans Arabic
+UI:size=9`.
+
+`:rtl off` (or `GPTTUI_RTL=off`) hands the text to the terminal untouched,
+for a terminal that lays Arabic out itself; `:rtl shape` is the default and
+puts it back.
 
 ## When something goes wrong
 

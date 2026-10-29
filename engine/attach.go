@@ -67,13 +67,14 @@ const uploadResetJS = `(()=>{const g=window.__gu;if(!g)return false;g.started=0;
 
 // uploadStateJS reports the uploads and whether every file is on the
 // composer (its name in the form, or for a picture, which shows only a
-// thumbnail, its "Remove NAME" button) and the Send button is enabled.
+// thumbnail, its "Remove NAME" button) and the Send button of that form is
+// enabled. The page also keeps a hidden composer whose Send never enables.
 // ChatGPT may rename a file when it finishes the upload ("Pasted text.txt"
 // becomes "Pasted text(20261012-151619).txt"), so a name matches with or
 // without a "(...)" tag before the extension.
 func uploadStateJS(names []string) string {
 	q, _ := json.Marshal(names)
-	return `(()=>{const g=window.__gu||{started:0,done:0,fail:0};const f=` + formJS + `;const t=f?f.textContent:'';const b=document.querySelector('button[aria-label="Send"]')||document.querySelector('[data-testid="send-button"]')||document.querySelector('form button[type=submit]');return JSON.stringify({started:g.started,done:g.done,fail:g.fail,names:` + string(q) + `.every(n=>{const i=n.lastIndexOf('.');const st=i>0?n.slice(0,i):n,ex=i>0?n.slice(i):'';const re=new RegExp(st.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(\\([^)]*\\))?'+ex.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));return re.test(t)||(f&&[...f.querySelectorAll('[aria-label]')].some(x=>{const a=x.getAttribute('aria-label')||'';return a.startsWith('Remove ')&&re.test(a)}))}),send:!!(b&&!b.disabled)})})()`
+	return `(()=>{const g=window.__gu||{started:0,done:0,fail:0};const f=` + formJS + `;const t=f?f.textContent:'';const r=f||document;const b=r.querySelector('button[aria-label="Send"]')||r.querySelector('[data-testid="send-button"]')||r.querySelector('button[type=submit]');return JSON.stringify({started:g.started,done:g.done,fail:g.fail,names:` + string(q) + `.every(n=>{const i=n.lastIndexOf('.');const st=i>0?n.slice(0,i):n,ex=i>0?n.slice(i):'';const re=new RegExp(st.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(\\([^)]*\\))?'+ex.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));return re.test(t)||(f&&[...f.querySelectorAll('[aria-label]')].some(x=>{const a=x.getAttribute('aria-label')||'';return a.startsWith('Remove ')&&re.test(a)}))}),send:!!(b&&!b.disabled)})})()`
 }
 
 type uploadState struct {
@@ -91,11 +92,13 @@ func (e *Engine) attach(paths []string, stopped <-chan struct{}) error {
 	if _, err := e.c.eval(uploadResetJS, 5*time.Second); err != nil {
 		return err
 	}
-	node, err := e.fileInput()
+	input, err := e.fileInput()
 	if err != nil {
 		return err
 	}
-	if _, err := e.c.call("DOM.setFileInputFiles", map[string]any{"files": paths, "nodeId": node}, 30*time.Second); err != nil {
+	_, err = e.c.call("DOM.setFileInputFiles", map[string]any{"files": paths, "objectId": input}, 30*time.Second)
+	e.c.call("Runtime.releaseObject", map[string]any{"objectId": input}, 5*time.Second)
+	if err != nil {
 		return err
 	}
 	names := make([]string, len(paths))
@@ -132,6 +135,7 @@ func (e *Engine) attach(paths []string, stopped <-chan struct{}) error {
 			}
 		}
 		if time.Now().After(deadline) {
+			logf("upload timed out: %d of %d started, %d done, names shown %t, send enabled %t", s.Started, len(paths), s.Done, s.Names, s.Send)
 			return errors.New("the upload did not finish in 2 minutes")
 		}
 		select {
@@ -198,38 +202,26 @@ func (e *Engine) clearAttached() error {
 	}
 }
 
-// fileInput is the DOM node of the any-file input of the composer.
-func (e *Engine) fileInput() (int, error) {
-	var doc struct{ Root struct{ NodeID int } }
-	raw, err := e.c.call("DOM.getDocument", map[string]any{"depth": 0}, 10*time.Second)
-	if err != nil || json.Unmarshal(raw, &doc) != nil {
-		return 0, errors.New("could not read the ChatGPT page to attach a file")
+// fileInputJS finds the any-file input (no accept, or an empty one) of the
+// visible composer. The page also keeps a hidden composer with its own
+// inputs; a file put there never shows on the visible one.
+const fileInputJS = `(()=>{const f=` + formJS + `;return f&&[...f.querySelectorAll('input[type=file]')].find(i=>!i.getAttribute('accept'))||null})()`
+
+// fileInput is the remote object of the any-file input of the composer.
+func (e *Engine) fileInput() (string, error) {
+	raw, err := e.c.call("Runtime.evaluate", map[string]any{"expression": fileInputJS}, 10*time.Second)
+	var out struct {
+		Result struct {
+			ObjectID string `json:"objectId"`
+		} `json:"result"`
 	}
-	raw, err = e.c.call("DOM.querySelectorAll", map[string]any{"nodeId": doc.Root.NodeID, "selector": "input[type=file]"}, 10*time.Second)
-	var found struct{ NodeIDs []int }
-	if err != nil || json.Unmarshal(raw, &found) != nil {
-		return 0, errors.New("could not find the file input of ChatGPT")
+	if err != nil || json.Unmarshal(raw, &out) != nil {
+		return "", errors.New("could not read the ChatGPT page to attach a file")
 	}
-	for _, id := range found.NodeIDs {
-		raw, err := e.c.call("DOM.getAttributes", map[string]any{"nodeId": id}, 10*time.Second)
-		if err != nil {
-			continue
-		}
-		var a struct{ Attributes []string }
-		if json.Unmarshal(raw, &a) != nil {
-			continue
-		}
-		accept := ""
-		for i := 0; i+1 < len(a.Attributes); i += 2 {
-			if a.Attributes[i] == "accept" {
-				accept = a.Attributes[i+1]
-			}
-		}
-		if accept == "" {
-			return id, nil
-		}
+	if out.Result.ObjectID == "" {
+		return "", errors.New("ChatGPT has no file input on this page")
 	}
-	return 0, errors.New("ChatGPT has no file input on this page")
+	return out.Result.ObjectID, nil
 }
 
 var fileIDRE = regexp.MustCompile(`^file[-_][A-Za-z0-9]+$`)

@@ -177,6 +177,11 @@ func put(cv *tk.Canvas, x, y, w int, s string, base tk.Style) int {
 		}
 		rw := runewidth.RuneWidth(r)
 		if rw == 0 {
+			// a combining mark (a Persian harakat) belongs in the cell of
+			// the letter it sits on, not in one of its own
+			if used > 0 {
+				cv.Comb(x+used-1, y, r)
+			}
 			continue
 		}
 		if used+rw > w {
@@ -298,14 +303,4 @@ func codeVisual(s string) string {
 		i = last
 	}
 	return b.String()
-}
-
-// rtlFirst says whether the first strong letter of s is right-to-left.
-func rtlFirst(s string) bool {
-	for _, r := range s {
-		if unicode.IsLetter(r) {
-			return tk.HasRTL(string(r))
-		}
-	}
-	return false
 }

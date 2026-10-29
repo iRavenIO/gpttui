@@ -11,7 +11,7 @@ require (
 	github.com/mattn/go-runewidth v0.0.31
 	github.com/mattn/go-sixel v0.0.14
 	github.com/muesli/termenv v0.16.0
-	gitlab.com/koushamad/tuikit v0.0.0-20261010234457-826e4ca12f9f
+	gitlab.com/koushamad/tuikit v0.0.0-20261029092848-6d500be1c867
 	golang.org/x/image v0.47.0
 	golang.org/x/net v0.38.0
 	golang.org/x/sys v0.49.0

@@ -87,19 +87,31 @@ func TestActionRow(t *testing.T) {
 	sys.have["mpv"] = true
 	keys(m, "enter", "l")
 	view := m.View()
-	for _, want := range []string{"y Copy", "S Share", "r Read aloud", "Code", "1y", "2y"} {
+	code1, code2 := codeNum(cannedAnswer, 1), codeNum(cannedAnswer, 2)
+	for _, want := range []string{"y Copy", "S Share", "r Read aloud", "Copy a block", "1y", fmt.Sprintf("%dy", code1), fmt.Sprintf("%dy", code2)} {
 		if !strings.Contains(view, want) {
-			t.Errorf("the action row lacks %q", want)
+			t.Errorf("the action row lacks %q:\n%s", want, view)
 		}
 	}
+	// given room, each block pill says what the block is; in a narrow
+	// window the labels go rather than the blocks
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+	wide := m.View()
+	for _, want := range []string{fmt.Sprintf("%dy go", code1), fmt.Sprintf("%dy sh", code2), "1y Text"} {
+		if !strings.Contains(wide, want) {
+			t.Errorf("the wide action row lacks %q:\n%s", want, wide)
+		}
+	}
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.View()
 	hits := actionHits(m)
-	for _, act := range []int{actCopy, actShare, actRead, actCode + 1, actCode + 2} {
+	for _, act := range []int{actCopy, actShare, actRead, actCode + code1, actCode + code2} {
 		if _, ok := hits[act]; !ok {
 			t.Fatalf("no hit for action %d: %v", act, hits)
 		}
 	}
 	// a click on a pill wins over the message row it is on
-	click(m, hits[actCode+2])
+	click(m, hits[actCode+code2])
 	click(m, hits[actCopy])
 	if len(*copied) != 2 || (*copied)[0] != "echo two" || (*copied)[1] != cannedAnswer {
 		t.Fatalf("copied %q", *copied)
@@ -517,7 +529,7 @@ func TestTallAnswerScrollsWithJK(t *testing.T) {
 		long = append(long, fmt.Sprintf("line %d", i))
 	}
 	m.thread.Messages = []Message{{Role: "user", Text: "q"}, {Role: "assistant", Text: strings.Join(long, "\n\n")}}
-	m.msgSel, m.reveal, m.follow = 1, true, false
+	m.msgSel, m.reveal, m.follow = 1, revealAny, false
 	m.View()
 	if m.selLast < m.scroll+m.selArea {
 		t.Fatal("the answer should be taller than the screen")
@@ -544,5 +556,95 @@ func TestTallAnswerScrollsWithJK(t *testing.T) {
 	m.View()
 	if m.msgSel != 1 || m.scroll+m.selArea < m.selLast {
 		t.Fatalf("G shows the end: sel %d", m.msgSel)
+	}
+}
+
+// tallChat is a chat of short questions and answers taller than the screen.
+func tallChat(t *testing.T) *window {
+	t.Helper()
+	m, _, _ := newTest(t, newFull(1))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	keys(m, "enter", "l")
+	var long []string
+	for i := 0; i < 30; i++ {
+		long = append(long, fmt.Sprintf("line %d", i))
+	}
+	text := strings.Join(long, "\n\n")
+	m.thread.Messages = []Message{
+		{Role: "user", Text: "q1"}, {Role: "assistant", Text: text},
+		{Role: "user", Text: "q2"}, {Role: "assistant", Text: text},
+	}
+	m.msgSel, m.follow = 3, true
+	m.View()
+	return m
+}
+
+// TestScrollKeepsThePlace walks the whole chat with k and then with j. Each
+// step may scroll at most a screen, and never against the way it is going:
+// moving onto a message taller than the screen used to jump to its
+// beginning, throwing the reader over everything they had not read.
+func TestScrollKeepsThePlace(t *testing.T) {
+	m := tallChat(t)
+	for i := 0; i < 400; i++ {
+		was := m.scroll
+		keys(m, "k")
+		m.View()
+		if m.scroll > was {
+			t.Fatalf("k scrolled down, %d to %d", was, m.scroll)
+		}
+		if was-m.scroll > m.selArea {
+			t.Fatalf("k skipped %d lines (%d to %d), the screen holds %d", was-m.scroll, was, m.scroll, m.selArea)
+		}
+	}
+	if m.scroll != 0 || m.msgSel != 0 {
+		t.Fatalf("k reaches the top: sel %d scroll %d", m.msgSel, m.scroll)
+	}
+	for i := 0; i < 400; i++ {
+		was := m.scroll
+		keys(m, "j")
+		m.View()
+		if m.scroll < was {
+			t.Fatalf("j scrolled up, %d to %d", was, m.scroll)
+		}
+		if m.scroll-was > m.selArea {
+			t.Fatalf("j skipped %d lines (%d to %d), the screen holds %d", m.scroll-was, was, m.scroll, m.selArea)
+		}
+	}
+	if !m.follow || m.msgSel != len(m.thread.Messages)-1 {
+		t.Fatalf("j reaches the end: sel %d follow %t", m.msgSel, m.follow)
+	}
+}
+
+// TestKeysAfterScrollingStayPut: once the reader has scrolled away from the
+// selected message, j and k carry on from what is on the screen instead of
+// pulling the view back to the selection.
+func TestKeysAfterScrollingStayPut(t *testing.T) {
+	m := tallChat(t)
+	for i := 0; i < 20; i++ {
+		m.page(-1)
+	}
+	m.View()
+	if !m.offScreen() {
+		t.Fatalf("the selected message should be off the screen: sel %d..%d scroll %d", m.selFirst, m.selLast, m.scroll)
+	}
+	top, was := m.topMsg, m.scroll
+	keys(m, "k")
+	m.View()
+	if m.scroll != was {
+		t.Fatalf("k pulled the view back, %d to %d", was, m.scroll)
+	}
+	if m.msgSel != top {
+		t.Fatalf("k selects what is on the screen: sel %d, top of the screen %d", m.msgSel, top)
+	}
+	m.msgSel, m.scroll = len(m.thread.Messages)-1, 0
+	m.View()
+	bot, was := m.botMsg, m.scroll
+	keys(m, "j")
+	m.View()
+	if m.scroll < was || m.scroll-was > 1 {
+		t.Fatalf("j scrolls on from the screen, %d to %d", was, m.scroll)
+	}
+	if m.msgSel != bot {
+		t.Fatalf("j selects what is on the screen: sel %d, bottom of the screen %d", m.msgSel, bot)
 	}
 }

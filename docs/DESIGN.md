@@ -548,6 +548,104 @@ Behaviour:
   200`, `... 429` or `... failed: <why>`. Commands log to the same file
   (`start <version>: gpttui <command>`).
 
+## Copying a block (2026-10-29)
+
+ChatGPT's page offers a copy button on every block of an answer; gpttui had
+one only on code, so a table or a list could be had only by dragging over
+it. `blocksOf` (ui/blocks.go) takes the displayed markdown apart into the
+blocks a person would want whole — heading, paragraph, list (a loose list
+is one block, as on the web page), quote, table, fenced code — numbered
+from 1 over the whole answer. A horizontal rule is not numbered: it is a
+line, not something to paste.
+
+- What is copied is always the **markdown of the block**, never the drawn
+  row, so a table pastes as a table, a list as a list, and a Persian line
+  the right way round. `payload("tsv")` gives a table as cells instead.
+- The numbering covers every block, so the number on a code box's top edge,
+  the pills in the row under the answer, `Ny`, `]` `[` and `:copy N` all
+  mean the same thing.
+- The rows only need to know **which** block they came from, to frame and
+  label it. Code rows are exact, from the markers the renderer already
+  leaves around them; the other rows are matched by their longest word
+  against the blocks, going forward only (`matchBlock`), and a row no block
+  claims stays with the one before. A guess one row out mis-frames a block
+  slightly; it cannot copy the wrong thing.
+- A walked block that is not a code box has no edge to hang `⧉ Copy` on, so
+  it goes in that row's own free space — the left of a right-to-left line,
+  the right of a left-to-right one — and is left out when the row is full
+  (`blockLabelAt`). Overwriting the answer to offer a button is a worse
+  trade than no button.
+- The action row is one line. When the block pills do not all fit with
+  their labels, the labels are dropped rather than the blocks, so every
+  block stays clickable.
+
+Not done: a chart still copies as the markdown it is drawn from rather than
+its data, and `renderMath` replaces LaTeX in place, so maths copies as the
+Unicode form and the original is not kept alongside.
+
+## Persian and Arabic (2026-10-29)
+
+No terminal gpttui runs in lays out the Arabic script: foot, alacritty,
+kitty, ghostty and tmux neither join the letters of a word nor put a
+right-to-left line in reading order. tuikit/ui does both (`Layout`), and
+one call answers two questions together: what to print, and which column
+each letter of the text ended up in. The second half is not a nicety —
+measuring, cutting, right-aligning, placing a link, resolving a click and
+cutting a drag selection all need it, and a width measured on the text
+instead of on the drawing is wrong by however many letters joined into one
+cell (lam-alef) or took none (a joiner).
+
+- The letter forms come from Unicode's own decomposition data; the
+  stretches of a line are resolved by the Unicode bidirectional algorithm
+  (`x/text/unicode/bidi`), which is what decides where digits, brackets and
+  punctuation between two scripts belong.
+- Direction is settled **per paragraph**, not per line (`paragraphDirs`):
+  the lines of one paragraph hang from the same margin, and a wrapped line
+  holding only a number or an address does not flip.
+- A rendered answer is terminal text with colour codes in it, so it is
+  taken apart first (`takeApart`): colour, bold and underline travel with
+  the letter they belong to (`drawStyled`). Drawing the stripped text, as
+  it used to, left Persian answers with no headings, no links, no indent
+  and no colour.
+- The blanks a line *starts* with are the renderer's mark of a list item or
+  a quote. Laying the line out carries them to the right margin, so the
+  nesting still shows; the blanks it *ends* with are padding and go, or the
+  text would not reach the margin.
+- Combining marks (harakat) have no width: they ride in the cell of their
+  letter (`Cell.Comb`) rather than being dropped at the canvas.
+- `GPTTUI_RTL` and `:rtl` choose `shape` (ours, the default) or `off` (hand
+  the text to the terminal, if it ever lays Arabic out itself).
+
+The font is the user's own business and not something gpttui can fix:
+a monospace terminal font with no Arabic in it falls back per glyph, and
+how good Persian looks is decided by what it falls back to.
+
+## Scrolling the chat (2026-10-29)
+
+`j` and `k` step through the chat by message, but a message taller than the
+screen is scrolled a line at a time before the step moves on, so that no
+text is passed over. Bringing the message a step lands on into view
+(`revealed`, ui/draw.go) follows two rules:
+
+- **Never against the way the reader is going.** `k` only ever scrolls up
+  and `j` only ever down. The one rule used to serve both directions, so
+  going up onto a tall message aligned its *beginning* to the top of the
+  screen and threw the reader forward over everything they had not read —
+  a 60-line answer vanished in one keypress.
+- **Move as little as possible.** A tall message already partly on the
+  screen keeps the place and is scrolled line by line from there; one
+  stepped onto from off the screen shows the edge the reader arrives at:
+  its end going up, its beginning going down.
+
+Jumping to a code block with `]` and `[` is not a step and keeps its free
+movement (`revealAny`) — it has to be able to scroll either way.
+
+Once the reader has scrolled away from the selected message with the wheel,
+`ctrl-d`/`ctrl-u` or `pgup`/`pgdown`, the selection is off the screen; the
+next `j` or `k` then carries on from the message at the top or bottom of
+what is on the screen (`offScreen`, `topMsg`, `botMsg`) instead of pulling
+the view back to where the selection was left.
+
 ## Out of scope
 
 File uploads, images, projects, packaging, susu skill.

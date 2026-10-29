@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -372,6 +373,21 @@ func TestStreamErrorShowsPlainWords(t *testing.T) {
 	}
 }
 
+// codeNum is the copy number of the nth code block (from 1) of an answer,
+// under the numbering that runs over every block of it.
+func codeNum(text string, nth int) int {
+	k := 0
+	for _, b := range copyableBlocks(text) {
+		if b.kind != blkCode {
+			continue
+		}
+		if k++; k == nth {
+			return b.n
+		}
+	}
+	return 0
+}
+
 func TestCopy(t *testing.T) {
 	b := &fakeBackend{convs: sampleConvs(1)}
 	m, _, copied := newTest(t, b)
@@ -379,11 +395,13 @@ func TestCopy(t *testing.T) {
 	if m.thread.ID != "c0" {
 		t.Fatalf("not opened: %+v", m.thread)
 	}
-	keys(m, "l", "2", "y")
+	// the numbers cover every block of the answer, not only its code
+	keys(m, "l", strconv.Itoa(codeNum(cannedAnswer, 2)), "y")
 	keys(m, "Y")
-	keys(m, "1", "y")
+	keys(m, strconv.Itoa(codeNum(cannedAnswer, 1)), "y")
+	keys(m, "1", "y") // block 1 is the first paragraph
 	keys(m, "y")
-	want := []string{"echo two", "echo two", "fmt.Println(\"one\")", cannedAnswer}
+	want := []string{"echo two", "echo two", "fmt.Println(\"one\")", "Here is a poem.", cannedAnswer}
 	if !reflect.DeepEqual(*copied, want) {
 		t.Fatalf("copied %q", *copied)
 	}
@@ -391,12 +409,29 @@ func TestCopy(t *testing.T) {
 		t.Fatalf("status %q", m.status)
 	}
 	keys(m, "9", "y")
-	if !m.bad || !strings.Contains(m.status, "no code block 9") {
+	if !m.bad || !strings.Contains(m.status, "no block 9") {
 		t.Fatalf("status %q", m.status)
 	}
-	drive(m, m.execute("copy 2"))
-	if (*copied)[len(*copied)-1] != "echo two" || m.status != "Copied code block 2" {
-		t.Fatalf(":copy 2 -> %q %q", (*copied)[len(*copied)-1], m.status)
+	drive(m, m.execute("copy "+strconv.Itoa(codeNum(cannedAnswer, 2))))
+	if (*copied)[len(*copied)-1] != "echo two" || !strings.Contains(m.status, "Copied block") {
+		t.Fatalf(":copy N -> %q %q", (*copied)[len(*copied)-1], m.status)
+	}
+	// a kind instead of a number: the first block of that kind, or the Nth
+	drive(m, m.execute("copy code"))
+	if (*copied)[len(*copied)-1] != "fmt.Println(\"one\")" {
+		t.Fatalf(":copy code -> %q", (*copied)[len(*copied)-1])
+	}
+	drive(m, m.execute("copy code 2"))
+	if (*copied)[len(*copied)-1] != "echo two" {
+		t.Fatalf(":copy code 2 -> %q", (*copied)[len(*copied)-1])
+	}
+	drive(m, m.execute("copy text"))
+	if (*copied)[len(*copied)-1] != "Here is a poem." {
+		t.Fatalf(":copy text -> %q", (*copied)[len(*copied)-1])
+	}
+	drive(m, m.execute("copy table"))
+	if !m.bad || !strings.Contains(m.status, "no table") {
+		t.Fatalf(":copy table in an answer without one: %q", m.status)
 	}
 	keys(m, "k", "y")
 	if (*copied)[len(*copied)-1] != "hello" {
@@ -439,8 +474,15 @@ func TestRenderedBlocksAreNumbered(t *testing.T) {
 			t.Fatal("a marker leaked into the view")
 		}
 	}
-	if !reflect.DeepEqual(nums, []int{1, 2}) {
-		t.Fatalf("labels %v", nums)
+	// the numbers run over every block of the answer, not only the code
+	var want []int
+	for _, b := range copyableBlocks(cannedAnswer) {
+		if b.kind == blkCode {
+			want = append(want, b.n)
+		}
+	}
+	if !reflect.DeepEqual(nums, want) {
+		t.Fatalf("labels %v, want %v", nums, want)
 	}
 }
 
@@ -771,7 +813,7 @@ func TestFastKeysAreSplit(t *testing.T) {
 	m, _, copied := newTest(t, b)
 	keys(m, "enter", "l")
 	drive(m, m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1y")}))
-	if len(*copied) != 1 || (*copied)[0] != "fmt.Println(\"one\")" {
+	if len(*copied) != 1 || (*copied)[0] != "Here is a poem." {
 		t.Fatalf("1y as one message copied %q", *copied)
 	}
 	drive(m, m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("kk")}))
@@ -1185,5 +1227,28 @@ func TestNarrowOpenShowsChat(t *testing.T) {
 	keys(m, "j", "enter")
 	if m.focus != paneList {
 		t.Fatal("wide: the focus stays on the list")
+	}
+}
+
+func TestBHidesAndShowsTheList(t *testing.T) {
+	m, _, _ := newTest(t, &fakeBackend{})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	if !strings.Contains(m.View(), "Chats") {
+		t.Fatal("the list shows at first")
+	}
+	keys(m, "b")
+	if strings.Contains(m.View(), " Chats ") || m.focus != paneChat {
+		t.Errorf("b hides the list and focuses the chat:\n%s", m.View())
+	}
+	if x, _, w, _, _, _ := m.chatBox(); x != 0 || w != 120 {
+		t.Errorf("the chat takes the whole width: x %d w %d", x, w)
+	}
+	keys(m, "b")
+	if !strings.Contains(m.View(), " Chats ") {
+		t.Error("b shows the list again")
+	}
+	keys(m, "b", "h")
+	if m.listOff || m.focus != paneList {
+		t.Error("h shows the list again")
 	}
 }

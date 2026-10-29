@@ -26,7 +26,7 @@ var commands = []struct{ name, args, help string }{
 	{"link", "[N]", "open link N of the selected answer in your browser; alone, open the only one (also O)"},
 	{"model", "[SLUG]", "use this model for new chats; alone, list them"},
 	{"voice", "[NAME]", "the voice for reading aloud; alone, show it"},
-	{"copy", "[N]", "copy the selected answer, or its code block N (also y, Ny)"},
+	{"copy", "[N|KIND]", "copy the selected answer, or its block N, or its first KIND (code, table, list, quote, heading, text); a table as cells with :copy table 1 tsv (also y, Ny)"},
 	{"image", "[N]", "open the selected answer's picture N (the first) in the viewer (also o)"},
 	{"read", "", "read the selected answer aloud; while reading, pause or resume (also r)"},
 	{"pause", "", "pause reading aloud (also r)"},
@@ -44,6 +44,7 @@ var commands = []struct{ name, args, help string }{
 	{"projects", "", "show your projects (also gt, gT)"},
 	{"project", "SUBCOMMAND", "work with projects: new, open, rename, instructions, memory, delete, chat, source ..."},
 	{"library", "SUBCOMMAND", "work with the Library: search, filter, folder, upload, rename, move, favorite, trash ..."},
+	{"rtl", "[MODE]", "how Persian and Arabic are drawn: shape (we join the letters) or off (the terminal does); alone, show it"},
 	{"search", "[TEXT]", "filter the conversations by title (also /)"},
 	{"reload", "", "load the conversations again"},
 	{"help", "", "every key and command (also ?)"},
@@ -150,15 +151,26 @@ func (m *window) Suggest(l *cmdline.Line) ([]cmdline.Suggestion, int) {
 			opts = append(opts, cmdline.Suggestion{Insert: v, Label: v})
 		}
 		return cmdline.Match(opts, word), from
+	case "rtl":
+		var opts []cmdline.Suggestion
+		for _, r := range rtlModes {
+			opts = append(opts, cmdline.Suggestion{Insert: r.name, Label: r.name, Detail: r.help})
+		}
+		return cmdline.Match(opts, word), from
 	case "copy":
 		msg, ok := m.selected()
 		if !ok {
 			return nil, from
 		}
 		var opts []cmdline.Suggestion
-		for i, b := range codeBlocks(m.display(msg.Text)) {
-			first := strings.SplitN(strings.TrimSpace(b.Body), "\n", 2)[0]
-			opts = append(opts, cmdline.Suggestion{Insert: strconv.Itoa(i + 1), Label: fmt.Sprintf("%d  %s", i+1, firstOf(b.Lang, "code")), Detail: first})
+		kinds := map[string]bool{}
+		for _, b := range copyableBlocks(m.display(msg.Text)) {
+			first := strings.SplitN(strings.TrimSpace(b.src), "\n", 2)[0]
+			opts = append(opts, cmdline.Suggestion{Insert: strconv.Itoa(b.n), Label: fmt.Sprintf("%d  %s", b.n, b.label()), Detail: first})
+			kinds[b.kindName()] = true
+		}
+		for k := range kinds {
+			opts = append(opts, cmdline.Suggestion{Insert: k, Label: k, Detail: "the first " + k + " of the answer; " + k + " 2 the second"})
 		}
 		return cmdline.Match(opts, word), from
 	}
@@ -292,14 +304,7 @@ func (m *window) execute(line string) tea.Cmd {
 		m.voice = strings.ToLower(p.args[0])
 		return m.say("Voice: "+m.voice, false)
 	case "copy":
-		if len(p.args) == 0 {
-			return m.copyAnswer()
-		}
-		n, err := strconv.Atoi(p.args[0])
-		if err != nil || n < 1 {
-			return m.say(":copy takes the number of a code block, as :copy 2", true)
-		}
-		return m.copyCode(n)
+		return m.copyCommand(p.args)
 	case "image":
 		n := 1
 		if len(p.args) > 0 {
@@ -350,6 +355,8 @@ func (m *window) execute(line string) tea.Cmd {
 		return m.dictate()
 	case "talk":
 		return m.voiceMode()
+	case "rtl":
+		return m.setRTL(p.args)
 	case "search":
 		m.focus, m.filter, m.listSel, m.listTop = paneList, p.rest, 0, 0
 		m.filtering = p.rest == ""

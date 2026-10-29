@@ -72,10 +72,13 @@ func (m *window) actions(i int) []action {
 	if len(m.picList(i)) > 0 && m.imagesOn() {
 		out = append(out, action{actOpen, "o", "Open picture"})
 	}
-	if n := len(codeBlocks(m.display(m.thread.Messages[i].Text))); n > 0 {
-		out = append(out, action{actNone, "", "Code"})
-		for b := 1; b <= n; b++ {
-			out = append(out, action{actCode + b, fmt.Sprintf("%dy", b), ""})
+	// Every block of the answer can be copied, so every one gets a pill
+	// with its number and what it is. The row drops whatever does not fit
+	// on one line, so the blocks nearest the start are the ones shown.
+	if blocks := copyableBlocks(m.display(msg.Text)); worthPills(blocks) {
+		out = append(out, action{actNone, "", "Copy a block"})
+		for _, b := range blocks {
+			out = append(out, action{actCode + b.n, fmt.Sprintf("%dy", b.n), clipLabel(b.label(), 12)})
 		}
 	}
 	return out
@@ -88,20 +91,41 @@ type placedAction struct {
 }
 
 // placeActions lays the row out from x in w cells; what does not fit is
-// left out, so the row is always one line.
+// left out, so the row is always one line. When the blocks do not all fit
+// with their labels, the labels go instead of the blocks: a number you can
+// click is worth more than a name you cannot reach.
 func (m *window) placeActions(i, x, w int) []placedAction {
+	acts := m.actions(i)
+	if out, all := layActions(acts, x, w); all {
+		return out
+	}
+	bare := make([]action, len(acts))
+	copy(bare, acts)
+	for k := range bare {
+		if bare[k].act > actCode {
+			bare[k].label = ""
+		}
+	}
+	out, _ := layActions(bare, x, w)
+	return out
+}
+
+// layActions places as many of the row's items as fit, and says whether
+// they all did.
+func layActions(acts []action, x, w int) ([]placedAction, bool) {
 	var out []placedAction
 	at := x
-	for _, a := range m.actions(i) {
+	for k, a := range acts {
 		text := strings.TrimSpace(a.key + " " + a.label)
 		pw := runewidth.StringWidth(text) + 2
 		if at+pw > x+w {
-			break
+			return out, false
 		}
 		out = append(out, placedAction{a, at, pw})
 		at += pw + 1
+		_ = k
 	}
-	return out
+	return out, true
 }
 
 func (m *window) drawActions(cv *tk.Canvas, x, y, w, i int) {
@@ -143,7 +167,7 @@ func (m *window) doAction(i, act int) tea.Cmd {
 	case act == actOpen:
 		return m.openImage(0)
 	case act > actCode:
-		return m.copyCode(act - actCode)
+		return m.copyBlock(act-actCode, "")
 	}
 	return nil
 }

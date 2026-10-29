@@ -146,8 +146,26 @@ func (m *window) composerKey(k tea.KeyMsg) tea.Cmd {
 	return cmd
 }
 
+// toggleList hides the list so the chat runs the whole width, or shows it
+// again. A narrow window shows one pane anyway: there b goes between them.
+func (m *window) toggleList() {
+	if m.narrow() {
+		if m.focus == paneList {
+			m.focus = paneChat
+		} else {
+			m.focus = paneList
+		}
+		return
+	}
+	m.listOff = !m.listOff
+	if m.listOff {
+		m.focus = paneChat
+	}
+}
+
 func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 	key := k.String()
+	m.sel = textSel{}
 	if m.opts.Log != nil {
 		m.opts.Log("key %s (%d messages, selected %d, thread %t)", key, len(m.thread.Messages), m.msgSel, m.thread.ID != "")
 	}
@@ -171,6 +189,12 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 	if m.walk.on && key != "]" && key != "[" && key != "y" && key != "enter" && key != "esc" {
 		m.walk.on = false
 	}
+	// going to the list shows it again
+	defer func() {
+		if m.focus == paneList {
+			m.listOff = false
+		}
+	}()
 	switch key {
 	case "ctrl+c":
 		return m.quit()
@@ -184,9 +208,9 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 		m.focus, m.filtering = paneList, true
 		m.listSel, m.listTop = 0, 0
 	case "]":
-		return m.walkCode(1)
+		return m.walkBlock(1)
 	case "[":
-		return m.walkCode(-1)
+		return m.walkBlock(-1)
 	case "o":
 		return m.openImage(0)
 	case "esc":
@@ -217,6 +241,8 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 		m.focus = paneList
 	case "l", "right":
 		m.focus = paneChat
+	case "b":
+		m.toggleList()
 	case "j", "down":
 		m.move(max(1, count))
 	case "k", "up":
@@ -271,14 +297,14 @@ func (m *window) normalKey(k tea.KeyMsg) tea.Cmd {
 		return m.newChat(true)
 	case "y":
 		if count > 0 {
-			return m.copyCode(count)
+			return m.copyBlock(count, "")
 		}
 		if m.walk.on {
 			return m.copyWalked()
 		}
 		return m.copyAnswer()
 	case "Y":
-		return m.copyCode(0)
+		return m.copyLastCode()
 	case "r":
 		return m.readAloud()
 	case "R":
@@ -318,19 +344,40 @@ func (m *window) move(d int) tea.Cmd {
 	if n == 0 {
 		return nil
 	}
-	if m.msgSel < 0 {
+	switch {
+	case m.msgSel < 0:
 		m.msgSel = n - 1
-	} else if m.selLast >= 0 && ((d > 0 && m.selLast >= m.scroll+m.selArea) || (d < 0 && m.selFirst-1 < m.scroll)) {
+	case m.offScreen() && m.topMsg >= 0:
+		// the reader scrolled away from the selected message: carry on from
+		// what they are looking at instead of pulling the view back to it
+		if d < 0 {
+			m.msgSel = m.topMsg
+		} else {
+			m.msgSel = m.botMsg
+		}
+	case m.selLast >= 0 && ((d > 0 && m.selLast >= m.scroll+m.selArea) || (d < 0 && m.selFirst-1 < m.scroll)):
 		// the selected message runs past the screen: scroll through it
 		// line by line before moving on to the next one
 		m.scrollChat(d)
 		return nil
-	} else {
+	default:
 		m.msgSel = max(0, min(n-1, m.msgSel+d))
 	}
 	m.follow = false
-	m.reveal = true
+	m.reveal = revealDown
+	if d < 0 {
+		m.reveal = revealUp
+	}
 	return nil
+}
+
+// offScreen says whether no part of the selected message is in view, as the
+// chat was last drawn.
+func (m *window) offScreen() bool {
+	if m.selFirst < 0 || m.selArea <= 0 {
+		return false
+	}
+	return m.selLast < m.scroll || m.selFirst >= m.scroll+m.selArea
 }
 
 func (m *window) moveList(d int) tea.Cmd {
@@ -384,5 +431,5 @@ func (m *window) page(d int) tea.Cmd {
 func (m *window) scrollChat(d int) {
 	m.scroll = max(0, m.scroll+d)
 	m.follow = false
-	m.reveal = false
+	m.reveal = revealNone
 }

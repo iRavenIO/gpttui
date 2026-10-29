@@ -44,7 +44,7 @@ type fakePage struct {
 	// attaching files
 	cdpCalls   []string // DOM and Input methods, in order
 	attached   []string // paths given to DOM.setFileInputFiles
-	attachedTo int      // the node they went to
+	attachedTo string   // the input object they went to
 	uploadFail int      // the HTTP status an upload fails with
 	noUpload   bool     // the upload never finishes
 	skipUpload bool     // the page makes no upload request at all
@@ -127,6 +127,10 @@ func (f *fakePage) serve(ws *websocket.Conn) {
 		case "Runtime.evaluate":
 			var p struct{ Expression string }
 			json.Unmarshal(m.Params, &p)
+			if p.Expression == fileInputJS {
+				f.send(ws, map[string]any{"id": m.ID, "result": f.dom("fileInput", nil)})
+				continue
+			}
 			go func(id int64, expr string) {
 				v, answer := f.eval(expr)
 				if answer {
@@ -144,7 +148,7 @@ func (f *fakePage) serve(ws *websocket.Conn) {
 			f.path = strings.TrimPrefix(p.URL, "https://chatgpt.com")
 			f.mu.Unlock()
 			f.send(ws, map[string]any{"id": m.ID, "result": map[string]any{"loaderId": "L"}})
-		case "DOM.getDocument", "DOM.querySelectorAll", "DOM.getAttributes", "DOM.setFileInputFiles", "Input.insertText":
+		case "DOM.setFileInputFiles", "Input.insertText":
 			f.send(ws, map[string]any{"id": m.ID, "result": f.dom(m.Method, m.Params)})
 		default:
 			f.send(ws, map[string]any{"id": m.ID, "result": map[string]any{}})
@@ -152,32 +156,22 @@ func (f *fakePage) serve(ws *websocket.Conn) {
 	}
 }
 
-// dom answers the CDP calls that attach files. Three file inputs take
-// images (accept set), node 13 takes any file.
+// dom answers the CDP calls that attach files. The visible composer's
+// any-file input is the object "any-file".
 func (f *fakePage) dom(method string, params json.RawMessage) map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cdpCalls = append(f.cdpCalls, method)
 	switch method {
-	case "DOM.getDocument":
-		return map[string]any{"root": map[string]any{"nodeId": 1}}
-	case "DOM.querySelectorAll":
-		return map[string]any{"nodeIds": []int{11, 12, 13}}
-	case "DOM.getAttributes":
-		var p struct{ NodeID int }
-		json.Unmarshal(params, &p)
-		attrs := []string{"type", "file", "accept", "image/*"}
-		if p.NodeID == 13 {
-			attrs = []string{"type", "file", "accept", "", "multiple", ""}
-		}
-		return map[string]any{"attributes": attrs}
+	case "fileInput":
+		return map[string]any{"result": map[string]any{"type": "object", "objectId": "any-file"}}
 	case "DOM.setFileInputFiles":
 		var p struct {
-			Files  []string
-			NodeID int
+			Files    []string
+			ObjectID string
 		}
 		json.Unmarshal(params, &p)
-		f.attached, f.attachedTo = p.Files, p.NodeID
+		f.attached, f.attachedTo = p.Files, p.ObjectID
 		f.tiles += len(p.Files)
 	case "Input.insertText":
 		var p struct{ Text string }

@@ -29,12 +29,12 @@ func TestSendAttachesFiles(t *testing.T) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	want := []string{"DOM.getDocument", "DOM.querySelectorAll", "DOM.getAttributes", "DOM.getAttributes", "DOM.getAttributes", "DOM.setFileInputFiles", "Input.insertText"}
+	want := []string{"fileInput", "DOM.setFileInputFiles", "Input.insertText"}
 	if !reflect.DeepEqual(f.cdpCalls, want) {
 		t.Errorf("calls = %v", f.cdpCalls)
 	}
-	if !reflect.DeepEqual(f.attached, []string{p}) || f.attachedTo != 13 {
-		t.Errorf("attached %v to node %d, want the any-file input 13", f.attached, f.attachedTo)
+	if !reflect.DeepEqual(f.attached, []string{p}) || f.attachedTo != "any-file" {
+		t.Errorf("attached %v to %q, want the visible composer's any-file input", f.attached, f.attachedTo)
 	}
 	if !reflect.DeepEqual(f.inserted, []string{"what is in it?"}) {
 		t.Errorf("inserted = %v", f.inserted)

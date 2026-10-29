@@ -32,6 +32,9 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 		}
 		return nil
 	}
+	if cmd, ok := m.dragMouse(msg); ok {
+		return cmd
+	}
 	if msg.Action == tea.MouseActionMotion {
 		// only the action row reacts to the mouse passing over it
 		m.hover = hit{}
@@ -74,11 +77,12 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 	if at.kind != hitCopy {
 		m.walk.on = false
 	}
+	m.sel = textSel{}
 	switch at.kind {
 	case hitCopy:
 		m.leaveComposer(paneChat)
 		m.msgSel = at.index
-		return m.copyCode(at.act)
+		return m.copyBlock(at.act, "")
 	case hitConv:
 		m.focus, m.listSel = paneList, at.index
 		if m.ta.Focused() {
@@ -96,8 +100,10 @@ func (m *window) mouse(msg tea.MouseMsg) tea.Cmd {
 	case hitMessage:
 		m.leaveComposer(paneChat)
 		m.msgSel = at.index
+		m.pressChat(msg.X, msg.Y)
 	case hitChat:
 		m.leaveComposer(paneChat)
+		m.pressChat(msg.X, msg.Y)
 	case hitAction:
 		m.leaveComposer(paneChat)
 		return m.doAction(at.index, at.act)

@@ -85,17 +85,20 @@ type window struct {
 	listTop   int
 	filter    string
 	filtering bool
+	listOff   bool // b hid the list: the chat takes the whole width
 
 	// chat
 	thread    Thread
 	temporary bool
-	msgSel    int  // index into thread.Messages, -1 for none
-	scroll    int  // first line of the chat shown
-	follow    bool // keep the end in view (while an answer streams)
-	reveal    bool // bring the selected message into view
-	selFirst  int  // first and last chat line of the selected message, and the rows shown, as last drawn
+	msgSel    int       // index into thread.Messages, -1 for none
+	scroll    int       // first line of the chat shown
+	follow    bool      // keep the end in view (while an answer streams)
+	reveal    revealWay // bring the selected message into view, and which way the reader is going
+	selFirst  int       // first and last chat line of the selected message, and the rows shown, as last drawn
 	selLast   int
 	selArea   int
+	topMsg    int // the messages at the top and bottom of the chat as last drawn, -1 for none
+	botMsg    int
 
 	// the page, and the answer being streamed
 	busy    pageState // what holds the page now
@@ -133,7 +136,9 @@ type window struct {
 
 	// what the last View placed, for the mouse
 	hits  []hit
-	hover hit // the action under the mouse (act 0: none)
+	hover hit       // the action under the mouse (act 0: none)
+	sel   textSel   // text dragged over in the chat (selection.go)
+	junk  mouseJunk // a mouse report that came as keys (mousejunk.go)
 
 	// a yes/no question in the status line, and what yes does
 	ask *confirm
@@ -210,6 +215,7 @@ type hit struct {
 }
 
 func newWindow(b Backend, opts Options, theme palette, mode tk.ColorMode) *window {
+	setRTLFromEnv()
 	ta := textarea.New()
 	ta.ShowLineNumbers = false
 	ta.Prompt = ""
@@ -233,6 +239,8 @@ func newWindow(b Backend, opts Options, theme palette, mode tk.ColorMode) *windo
 		msgSel:     -1,
 		selFirst:   -1,
 		selLast:    -1,
+		topMsg:     -1,
+		botMsg:     -1,
 		follow:     true,
 		model:      opts.Model,
 		voice:      opts.Voice,
@@ -466,6 +474,12 @@ func (m *window) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clipMsg:
 		return m, m.clipPasted(msg)
 	case tea.KeyMsg:
+		if mm, ok, eat := m.junk.feed(msg); eat {
+			if ok {
+				return m, m.mouse(mm)
+			}
+			return m, nil
+		}
 		return m, m.key(msg)
 	case tea.MouseMsg:
 		return m, m.mouse(msg)
@@ -1016,26 +1030,58 @@ func (m *window) copyAnswer() tea.Cmd {
 	return m.say("Copied answer", false)
 }
 
-// copyCode copies block n (from 1) of the selected message; 0 is its last.
-func (m *window) copyCode(n int) tea.Cmd {
+// copyBlock copies block n (from 1) of the selected message; 0 is its
+// last. form asks for another shape of the same block: a table as "tsv".
+func (m *window) copyBlock(n int, form string) tea.Cmd {
 	msg, ok := m.selected()
 	if !ok {
 		return m.say("Nothing to copy: choose a message first", true)
 	}
-	blocks := codeBlocks(m.display(msg.Text))
+	blocks := copyableBlocks(m.display(msg.Text))
 	if len(blocks) == 0 {
-		return m.say("This message has no code blocks", true)
+		return m.say("This message has nothing to copy", true)
 	}
 	if n == 0 {
 		n = len(blocks)
 	}
 	if n < 1 || n > len(blocks) {
-		return m.say(fmt.Sprintf("There is no code block %d; this message has %s", n, plural(len(blocks), "code block")), true)
+		return m.say(fmt.Sprintf("There is no block %d; this message has %s", n, plural(len(blocks), "block")), true)
 	}
-	if err := m.copyText(blocks[n-1].Body); err != nil {
+	b := blocks[n-1]
+	text, err := b.payload(form)
+	if err != nil {
+		return m.say(plainError(err), true)
+	}
+	if err := m.copyText(text); err != nil {
 		return m.fail(err)
 	}
-	return tea.Batch(m.say(fmt.Sprintf("Copied code block %d", n), false), m.flashCopied(n))
+	what := b.label()
+	if b.kind != blkCode {
+		what = b.kindName()
+	}
+	if form != "" {
+		what += " as " + form
+	}
+	return tea.Batch(m.say(fmt.Sprintf("Copied block %d, the %s", n, what), false), m.flashCopied(n))
+}
+
+// copyLastCode copies the last code block of the selected message, which
+// is what Y does.
+func (m *window) copyLastCode() tea.Cmd {
+	msg, ok := m.selected()
+	if !ok {
+		return m.say("Nothing to copy: choose a message first", true)
+	}
+	last := 0
+	for _, b := range copyableBlocks(m.display(msg.Text)) {
+		if b.kind == blkCode {
+			last = b.n
+		}
+	}
+	if last == 0 {
+		return m.say("This message has no code blocks", true)
+	}
+	return m.copyBlock(last, "")
 }
 
 func plural(n int, word string) string {

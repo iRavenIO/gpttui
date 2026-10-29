@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -336,7 +337,7 @@ func TestNumberedCodeBlocksIncludeWidgetCode(t *testing.T) {
 	m, _, copied := newTest(t, &fakeBackend{})
 	m.thread = Thread{ID: "c", Messages: []Message{{ID: "a", Role: "assistant", Text: "Use:\n\n```go\nfmt.Println(1)\n```\n\n<CodeBlock language=\"mermaid\">\nflowchart TD\n  A --> B\n</CodeBlock>"}}}
 	m.msgSel, m.focus = 0, paneChat
-	keys(m, "2", "y")
+	keys(m, strconv.Itoa(codeNum(m.display(m.thread.Messages[0].Text), 2)), "y")
 	if len(*copied) != 1 || !strings.Contains((*copied)[0], "A --> B") {
 		t.Fatalf("copied %q", *copied)
 	}

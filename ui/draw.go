@@ -18,6 +18,10 @@ import (
 
 func (m *window) narrow() bool { return m.w < 90 }
 
+// onePane: the Chats screen shows the list or the chat, not both side by
+// side, in a narrow window or when b hid the list.
+func (m *window) onePane() bool { return m.narrow() || m.listOff }
+
 func (m *window) listW() int {
 	if m.narrow() {
 		return m.w
@@ -41,7 +45,7 @@ func (m *window) composerRows(width int) int {
 // chat geometry: x, y, w, h of the chat panel and the composer panel.
 func (m *window) chatBox() (x, y, w, h, cy, ch int) {
 	x = m.listW()
-	if m.narrow() {
+	if m.onePane() {
 		x = 0
 	}
 	w = m.w - x
@@ -73,8 +77,8 @@ func (m *window) View() string {
 		m.drawSection(cv)
 	} else {
 		m.drawToolbar(cv)
-		showList := !m.narrow() || m.focus == paneList
-		showChat := !m.narrow() || m.focus != paneList
+		showList := !m.onePane() || m.focus == paneList
+		showChat := !m.onePane() || m.focus != paneList
 		if showList {
 			lw := m.listW()
 			m.panel(cv, 0, 1, lw, m.h-2, "Chats", m.listCount(), m.focus == paneList)
@@ -271,23 +275,18 @@ func (m *window) drawList(cv *tk.Canvas, x, y, w, h int) {
 // and drops joiners, so the logical width says nothing about the columns
 // used, and the date after a Persian title would not line up.
 func visualFit(s string, w int) (string, int) {
-	s = strings.Map(func(r rune) rune {
+	l := tk.Fit(noControl(s), w)
+	return l.Drawn, l.Width
+}
+
+// noControl is s with its control characters as spaces.
+func noControl(s string) string {
+	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
 		}
 		return r
 	}, s)
-	for n := w; n > 0; n-- {
-		cut := s
-		if runewidth.StringWidth(s) > n {
-			cut = runewidth.Truncate(s, n, "…")
-		}
-		v := tk.Visual(cut)
-		if vw := drawnWidth(v); vw <= w {
-			return v, vw
-		}
-	}
-	return "", 0
 }
 
 // drawnWidth is the cells drawRunes uses for s.
@@ -299,15 +298,10 @@ func drawnWidth(s string) int {
 	return n
 }
 
-// drawRunes puts already visual text cell by cell; Canvas.Text would
-// reorder it a second time.
+// drawRunes puts already laid-out text down cell by cell; Canvas.Text
+// would lay it out a second time.
 func drawRunes(cv *tk.Canvas, x, y int, s string, st tk.Style) {
-	for _, r := range s {
-		if rw := runewidth.RuneWidth(r); rw > 0 {
-			cv.Set(x, y, r, st)
-			x += rw
-		}
-	}
+	cv.Draw(x, y, s, st, max(0, cv.W-x))
 }
 
 // dateLabel is a short date: the time today, the weekday this week, the
@@ -365,6 +359,7 @@ type chatLine struct {
 	rows  int        // rows the image takes
 	cols  int        // cells the image is wide
 	links []linkSpan // cells of a lineAnswer that are links
+	dir   tk.Dir     // the direction the paragraph this line belongs to reads in
 }
 
 func (m *window) bubbleMax(w int) int { return max(20, w*4/5) }
@@ -390,14 +385,20 @@ func (m *window) layoutMessages(msgs []Message, w int, writing bool, actionsAt i
 			lines := m.userBubbleLines(msg, inner)
 			bw := 0
 			for _, l := range lines {
-				bw = max(bw, runewidth.StringWidth(l))
+				// the cells the line is drawn in, which for Persian is not
+				// the width of its text: joined letters share a cell
+				bw = max(bw, tk.Layout(l).Width)
 			}
 			bw += 4
-			out = append(out, chatLine{kind: lineBubbleTop, msg: i, bw: bw})
-			for _, l := range lines {
-				out = append(out, chatLine{kind: lineBubble, text: l, msg: i, bw: bw})
+			dir := tk.DirLTR
+			if tk.ParaRTL(strings.Join(lines, "\n"), tk.DirAuto) {
+				dir = tk.DirRTL
 			}
-			out = append(out, chatLine{kind: lineBubbleBottom, msg: i, bw: bw})
+			out = append(out, chatLine{kind: lineBubbleTop, msg: i, bw: bw, dir: dir})
+			for _, l := range lines {
+				out = append(out, chatLine{kind: lineBubble, text: l, msg: i, bw: bw, dir: dir})
+			}
+			out = append(out, chatLine{kind: lineBubbleBottom, msg: i, bw: bw, dir: dir})
 			continue
 		}
 		out = append(out, chatLine{kind: lineName, text: "ChatGPT", msg: i})
@@ -441,8 +442,23 @@ func (m *window) layoutMessages(msgs []Message, w int, writing bool, actionsAt i
 // answerLines is the markdown of answer i as rows at width w, the code
 // blocks as boxes: the renderer leaves a marker before and after each, and
 // the lines between are the block's.
+//
+// Every row is also told which block of the answer it came from, so ] and [
+// can walk them and a copy label can be put on them. A code row is exact,
+// by its marker; the other rows are matched by their words, in order. A row
+// that no block claims stays with the one before it: a guess that is one
+// row out only frames a block a little wrong, and what gets copied comes
+// from the markdown either way.
 func (m *window) answerLines(i int, text string, w int) []chatLine {
 	var out []chatLine
+	all := blocksOf(text)
+	byCode := map[int]int{}
+	for k, b := range all {
+		if b.kind == blkCode {
+			byCode[b.code] = k
+		}
+	}
+	at := 0 // the block the rows are coming from now
 	blocks := codeBlocks(text)
 	in := 0
 	var region []string
@@ -457,15 +473,20 @@ func (m *window) answerLines(i int, text string, w int) []chatLine {
 		if in >= 1 && in <= len(blocks) {
 			lang = blocks[in-1].Lang
 		}
-		out = append(out, chatLine{kind: lineCodeTop, msg: i, block: in, lang: lang})
+		n := in
+		if k, ok := byCode[in]; ok {
+			at, n = k, all[k].n
+		}
+		out = append(out, chatLine{kind: lineCodeTop, msg: i, block: n, lang: lang})
 		for _, l := range region {
 			l = strings.ReplaceAll(dropIndent(l, codeMargin), "\t", "    ")
-			out = append(out, chatLine{kind: lineCodeBody, text: l, msg: i, block: in})
+			out = append(out, chatLine{kind: lineCodeBody, text: l, msg: i, block: n})
 		}
 		if len(region) == 0 {
-			out = append(out, chatLine{kind: lineCodeBody, msg: i, block: in})
+			out = append(out, chatLine{kind: lineCodeBody, msg: i, block: n})
 		}
-		out = append(out, chatLine{kind: lineCodeBottom, msg: i, block: in})
+		out = append(out, chatLine{kind: lineCodeBottom, msg: i, block: n})
+		at++
 		in, region = 0, nil
 	}
 	rd := m.md.render(text, max(10, w-3))
@@ -476,12 +497,14 @@ func (m *window) answerLines(i int, text string, w int) []chatLine {
 				// text before the marker (a list item) stays
 				l = strings.Replace(l, plain[loc[0]:loc[1]], "", 1)
 				if strings.TrimSpace(stripANSI(l)) != "" {
-					out = append(out, chatLine{kind: lineAnswer, text: l, msg: i})
+					at = matchBlock(all, at, stripANSI(l))
+					out = append(out, chatLine{kind: lineAnswer, text: l, msg: i, block: blockNum(all, at)})
 				}
 				fmt.Sscanf(plain[loc[2]:loc[3]], "%d", &in)
 				continue
 			}
-			out = append(out, chatLine{kind: lineAnswer, text: l, msg: i, links: rd.spans[li]})
+			at = matchBlock(all, at, plain)
+			out = append(out, chatLine{kind: lineAnswer, text: l, msg: i, links: rd.spans[li], block: blockNum(all, at)})
 			continue
 		}
 		if codeEndRe.MatchString(plain) {
@@ -493,7 +516,37 @@ func (m *window) answerLines(i int, text string, w int) []chatLine {
 	if in != 0 {
 		closeBlock()
 	}
-	return out
+	return paragraphDirs(out)
+}
+
+// paragraphDirs gives every answer row the direction of the paragraph it
+// belongs to, a blank row ending a paragraph. A direction taken per row
+// would make the lines of one Persian paragraph hang from different
+// margins, and would flip a line that happens to hold only an address or a
+// number.
+func paragraphDirs(lines []chatLine) []chatLine {
+	for i := 0; i < len(lines); i++ {
+		if lines[i].kind != lineAnswer || strings.TrimSpace(stripANSI(lines[i].text)) == "" {
+			continue
+		}
+		j, para := i, strings.Builder{}
+		for ; j < len(lines); j++ {
+			if lines[j].kind != lineAnswer || strings.TrimSpace(stripANSI(lines[j].text)) == "" {
+				break
+			}
+			para.WriteString(stripANSI(lines[j].text))
+			para.WriteByte('\n')
+		}
+		d := tk.DirLTR
+		if tk.ParaRTL(para.String(), tk.DirAuto) {
+			d = tk.DirRTL
+		}
+		for k := i; k < j; k++ {
+			lines[k].dir = d
+		}
+		i = j
+	}
+	return lines
 }
 
 func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
@@ -521,7 +574,9 @@ func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
 	}
 	lines := m.layout(iw)
 	maxScroll := m.settleScroll(lines, area)
+	labelRow := m.walkedLabelRow(lines)
 	m.selFirst, m.selLast, m.selArea = -1, -1, area
+	m.topMsg, m.botMsg = -1, -1
 	if m.msgSel >= 0 {
 		for i, l := range lines {
 			if l.msg == m.msgSel {
@@ -535,13 +590,22 @@ func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
 	for row := 0; row < area && m.scroll+row < len(lines); row++ {
 		l := lines[m.scroll+row]
 		ly := top + row
-		m.drawLine(cv, ix, ly, iw, l)
+		d := m.drawLine(cv, ix, ly, iw, l)
 		if l.msg >= 0 {
 			m.hits = append(m.hits, hit{x: x + 1, y: ly, w: w - 2, h: 1, kind: hitMessage, index: l.msg})
+			if m.topMsg < 0 {
+				m.topMsg = l.msg
+			}
+			m.botMsg = l.msg
 		}
-		if l.kind == lineAnswer && len(l.links) > 0 && !(m.streaming() && l.msg == len(m.thread.Messages)-1) && !tk.HasRTL(stripANSI(l.text)) {
+		if l.kind == lineAnswer && len(l.links) > 0 && !(m.streaming() && l.msg == len(m.thread.Messages)-1) {
 			for _, sp := range l.links {
-				m.hits = append(m.hits, hit{x: ix + 2 + sp.x0, y: ly, w: sp.x1 - sp.x0, h: 1, kind: hitLink, index: l.msg, act: sp.link})
+				// the link's cells in the rendered line, mapped to where
+				// its letters were drawn: a Persian line puts them
+				// somewhere else, and used to get no link at all
+				for _, cols := range d.span(d.runeAt(sp.x0), d.runeAt(sp.x1)) {
+					m.hits = append(m.hits, hit{x: cols[0], y: ly, w: cols[1] - cols[0], h: 1, kind: hitLink, index: l.msg, act: sp.link})
+				}
 			}
 		}
 		if l.kind == lineCard {
@@ -549,6 +613,14 @@ func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
 		}
 		if l.kind == lineCodeTop {
 			if cx, cw, ok := m.copyLabelAt(ix+2, iw-2, l); ok {
+				m.hits = append(m.hits, hit{x: cx, y: ly, w: cw, h: 1, kind: hitCopy, index: l.msg, act: l.block})
+			}
+		}
+		if m.scroll+row == labelRow {
+			// the block walked to is not a code box, so it has no edge to
+			// hang its label on: put it in the free part of its first row
+			if cx, cw, ok := m.blockLabelAt(d, ix+2, iw-2, l); ok {
+				m.drawCopyLabel(cv, cx, ly, cw, iw-2, l)
 				m.hits = append(m.hits, hit{x: cx, y: ly, w: cw, h: 1, kind: hitCopy, index: l.msg, act: l.block})
 			}
 		}
@@ -563,6 +635,7 @@ func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
 			}
 		}
 	}
+	m.drawSelection(cv, x, w, top, area)
 	if m.scroll > 0 {
 		cv.TextRight(x, y, w-2, " ↑ more ", tk.Style{Faint: true})
 	}
@@ -571,14 +644,24 @@ func (m *window) drawChat(cv *tk.Canvas, x, y, w, h int) {
 	}
 }
 
+// revealWay says how the selected message should be brought into view.
+type revealWay int8
+
+const (
+	revealNone revealWay = iota // leave the scroll alone
+	revealAny                   // show it, coming from wherever
+	revealDown                  // the reader is going down: show its beginning
+	revealUp                    // the reader is going up: show its end
+)
+
 // settleScroll fixes the scroll for this frame (a revealed message or code
 // block, the end while following) and returns the largest scroll.
 func (m *window) settleScroll(lines []chatLine, area int) int {
 	maxScroll := max(0, len(lines)-area)
-	if m.reveal && m.msgSel >= 0 {
+	if m.reveal != revealNone && m.msgSel >= 0 {
 		first, last := -1, -1
 		for i, l := range lines {
-			if l.msg != m.msgSel || (m.walk.on && !(l.block == m.walk.block && l.kind >= lineCodeTop && l.kind <= lineCodeBottom)) {
+			if l.msg != m.msgSel || (m.walk.on && l.block != m.walk.block) {
 				continue
 			}
 			if first < 0 {
@@ -587,13 +670,9 @@ func (m *window) settleScroll(lines []chatLine, area int) int {
 			last = i
 		}
 		if first >= 0 {
-			if first-1 < m.scroll || last-first+1 > area {
-				m.scroll = max(0, first-1)
-			} else if last >= m.scroll+area {
-				m.scroll = last - area + 1
-			}
+			m.scroll = m.revealed(first, last, area)
 		}
-		m.reveal = false
+		m.reveal = revealNone
 	}
 	if m.follow {
 		m.scroll = maxScroll
@@ -603,7 +682,46 @@ func (m *window) settleScroll(lines []chatLine, area int) int {
 	return maxScroll
 }
 
-func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) {
+// revealed is the scroll that brings the selected message, lines first to
+// last, into view. While the reader steps through the chat (revealUp and
+// revealDown) the view moves as little as it can and never against the way
+// they are going: a message taller than the screen that is already partly
+// on it keeps the place and is then scrolled line by line, and one the step
+// lands on from off the screen shows the edge the reader arrives at — its
+// end going up, its beginning going down. Showing the beginning either way
+// used to throw a reader going up over everything they had not read.
+func (m *window) revealed(first, last, area int) int {
+	shown := last >= m.scroll && first < m.scroll+area
+	want := m.scroll
+	switch {
+	case last-first+1 > area: // taller than the screen
+		switch {
+		case shown && m.reveal != revealAny:
+			return m.scroll
+		case m.reveal == revealUp:
+			want = last - area + 1
+		default:
+			want = first - 1
+		}
+	case first-1 < m.scroll: // its top is above the screen
+		want = first - 1
+	case last >= m.scroll+area: // its end is below it
+		want = last - area + 1
+	}
+	want = max(0, want)
+	switch m.reveal {
+	case revealUp:
+		return min(m.scroll, want)
+	case revealDown:
+		return max(m.scroll, want)
+	}
+	return want
+}
+
+// drawLine draws one row of the chat and, for a row of an answer, returns
+// how it was laid out, so a link, a click and a selection on it can be
+// placed on the letters that were actually drawn.
+func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) drawn {
 	sel := l.msg == m.msgSel && l.msg >= 0
 	accent := m.theme.Accent()
 	switch l.kind {
@@ -641,15 +759,18 @@ func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) {
 			cv.Set(bx, y, '│', frame)
 			cv.Fill(bx+1, y, l.bw-2, 1, inside)
 			cv.Set(bx+l.bw-1, y, '│', frame)
-			if rtlFirst(l.text) {
-				cv.TextRight(bx+2, y, l.bw-4, l.text, inside)
-			} else {
-				cv.Text(bx+2, y, l.text, inside, l.bw-4)
-			}
+			d := layOut(l.text, bx+2, l.bw-4, l.dir, inside)
+			drawStyled(cv, d.x0, y, l.bw-4, d.line, d.sl)
+			return d
 		}
 	case lineAnswer, lineCodeTop, lineCodeBody, lineCodeBottom, lineImage, lineImageNote, lineWriting, lineActions, lineCard:
 		bar := tk.Style{FG: m.theme.Line()}
 		if sel {
+			bar = tk.Style{FG: accent, Bold: true}
+		}
+		if l.kind == lineAnswer && l.block > 0 && m.walked(l) {
+			// a code block is framed by its box; the other blocks are
+			// marked by their side bar while they are walked to
 			bar = tk.Style{FG: accent, Bold: true}
 		}
 		cv.Set(x, y, '▎', bar)
@@ -668,22 +789,24 @@ func (m *window) drawLine(cv *tk.Canvas, x, y, w int, l chatLine) {
 		case lineImageNote:
 			m.drawImageNote(cv, ax, y, aw, l)
 		default:
-			plain := stripANSI(l.text)
-			if tk.HasRTL(plain) {
-				// the terminal does not lay out right-to-left text: draw
-				// the line shaped and in visual order, on the right when
-				// it starts right-to-left
-				text := strings.TrimSpace(plain)
-				if rtlFirst(text) {
-					cv.TextRight(ax, y, aw, text, tk.Style{})
-				} else {
-					cv.Text(ax, y, plain, tk.Style{}, aw)
-				}
-				return
-			}
-			put(cv, ax, y, aw, l.text, tk.Style{})
+			d := m.answerDrawn(l, ax, aw)
+			drawStyled(cv, d.x0, y, aw, d.line, d.sl)
+			return d
 		}
 	}
+	return drawn{}
+}
+
+// answerDrawn lays one rendered row of an answer out for the chat panel at
+// x, w cells wide. Drawing and selecting both go through here, so a click
+// lands on the letter that was drawn.
+func (m *window) answerDrawn(l chatLine, x, w int) drawn {
+	if l.dir != tk.DirRTL && !tk.HasRTL(stripANSI(l.text)) {
+		// Nothing to lay out: keep the renderer's own line, indent and all.
+		sl := takeApart(l.text, tk.Style{})
+		return drawn{line: tk.FitDir(sl.String(), w, tk.DirLTR), sl: sl, x0: x}
+	}
+	return layOut(l.text, x, w, l.dir, tk.Style{})
 }
 
 // --- the composer ----------------------------------------------------------------
@@ -718,11 +841,20 @@ func (m *window) drawComposer(cv *tk.Canvas, x, y, w, h int) {
 	}
 	m.ta.SetWidth(iw)
 	m.ta.SetHeight(h - 2 - chips)
+	// The whole message decides the direction, so the lines of a Persian
+	// message all hang from the right margin. The caret is a style on a
+	// letter, so laying the line out carries it to wherever that letter
+	// went: it ends up on the letter being edited.
+	dir := tk.DirLTR
+	if tk.ParaRTL(m.ta.Value(), tk.DirAuto) {
+		dir = tk.DirRTL
+	}
 	for i, l := range strings.Split(m.ta.View(), "\n") {
 		if i >= h-2-chips {
 			break
 		}
-		put(cv, x+2, y+1+chips+i, iw, l, tk.Style{})
+		d := layOut(l, x+2, iw, dir, tk.Style{})
+		drawStyled(cv, d.x0, y+1+chips+i, iw, d.line, d.sl)
 	}
 }
 
@@ -741,7 +873,7 @@ func (m *window) hints() string {
 	case m.focus == paneComposer:
 		return "enter send · ctrl+v paste · ctrl+d dictate · esc back · tab chats"
 	case m.focus == paneChat:
-		return "jk message · y copy · [ ] code blocks · r read · o picture · S share · d dictate · v talk · ? keys"
+		return "jk message · y copy · [ ] blocks · r read · o picture · S share · d dictate · v talk · ? keys"
 	}
 	return "jk move · enter open · n new · / search · : command · ? keys"
 }
@@ -795,8 +927,10 @@ func helpLines() [][2]string {
 		{"ctrl-d ctrl-u", "half a page down or up (also pgdn pgup)"},
 		{"ctrl-e ctrl-y", "scroll the chat one line"},
 		{"h l  tab", "the conversations or the chat; tab goes on to the composer"},
+		{"b", "hide or show the conversations; the chat takes the whole width (h or / shows them again)"},
 		{"enter", "open the conversation; in the chat, write"},
 		{"#", "Chats"},
+		{"drag", "select text in the chat with the mouse; letting go copies it"},
 		{"O", "open the selected answer's link in your browser; with several, the command line lists them (:link N). Clicking a link opens it too"},
 		{"+", "choose a tool for the next message: search, research, image, sketch, think (:tool NAME; off clears)"},
 		{"p", "pin or unpin the conversation (no limit; kept by gpttui, pinned ones go first)"},
@@ -816,16 +950,17 @@ func helpLines() [][2]string {
 		{"ctrl-c", "stop the answer; else clear what you wrote; else leave"},
 		{"s", "stop the answer being written"},
 		{"#", "The selected answer"},
-		{"y", "copy it (markdown)"},
+		{"y", "copy the whole answer (markdown)"},
 		{"Y", "copy its last code block"},
-		{"1y .. 9y", "copy its code block N (the number shown on the box's top edge)"},
-		{"] [", "walk to the next or previous code block of the chat; y or enter copies it, esc leaves"},
+		{"1y .. 9y", "copy its block N: a code block, a table, a list, a quote, a heading or a paragraph (the numbers are on the row under the answer, and on a code box's top edge)"},
+		{"] [", "walk to the next or previous block of the chat, of any kind; y or enter copies it, esc leaves"},
+		{":copy KIND", "copy the first block of that kind (:copy table, :copy code 2); a table as cells for a spreadsheet with :copy table 1 tsv"},
 		{"o", "open the answer's chart or image in the system viewer (:image N for another)"},
 		{"r", "read it aloud; while reading, r pauses and r again resumes"},
 		{"R", "stop reading aloud"},
 		{"< >", "while reading: 5 seconds back or on (:seek +10, :seek 1:20 for more)"},
 		{"S", "share the conversation: asks first, then copies a public link anyone can open"},
-		{"mouse", "the row under the answer: click Copy, Share, Read aloud (Pause, Resume, Stop) or a code block; ⧉ Copy on a block's top edge copies that block"},
+		{"mouse", "the row under the answer: click Copy, Share, Read aloud (Pause, Resume, Stop) or any numbered block; ⧉ Copy on a code box's top edge, or on the block walked to, copies that block"},
 		{"#", "Speaking"},
 		{"d", "dictate: speak, d again puts the words into the composer to edit and send"},
 		{"ctrl-d", "the same in the composer"},

@@ -85,6 +85,8 @@ github.com/yuin/goldmark-emoji v1.0.6 h1:QWfF2FYaXwL74tfGOW5izeiZepUDroDJfWubQI9
 github.com/yuin/goldmark-emoji v1.0.6/go.mod h1:ukxJDKFpdFb5x0a5HqbdlcKtebh086iJpI31LTKmWuA=
 gitlab.com/koushamad/tuikit v0.0.0-20261010234457-826e4ca12f9f h1:hQoO+sTqO7AYs0i1/wiDjTZCTN7tl826CAfLBeH/Z4o=
 gitlab.com/koushamad/tuikit v0.0.0-20261010234457-826e4ca12f9f/go.mod h1:33f6zB/zZ/30Xl+T00WpFBEv86xlogdJUR9vry0MPdw=
+gitlab.com/koushamad/tuikit v0.0.0-20261029092848-6d500be1c867 h1:7cFa/TR4cVL7N6Vx4LoIotZMdhM1hKKmOj9kd5ntEy0=
+gitlab.com/koushamad/tuikit v0.0.0-20261029092848-6d500be1c867/go.mod h1:KQpxmnJ5nbypdWLjkDyysiZEDxWxQNhQBh3/S/oq6Xc=
 golang.org/x/exp v0.0.0-20231006140011-7918f672742d h1:jtJma62tbqLibJ5sFQz8bKtEM8rJBtfilJ2qTU199MI=
 golang.org/x/exp v0.0.0-20231006140011-7918f672742d/go.mod h1:ldy0pHrwJyGW56pPQzzkH36rKxoZW1tw7ZJpeKx+hdo=
 golang.org/x/image v0.47.0 h1:za/8gVz++PPZqmZJBNSISICN5Rrj5zixP/8K++fgmqo=

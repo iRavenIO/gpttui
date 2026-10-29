@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -124,7 +125,8 @@ func TestCodeBoxIsDrawn(t *testing.T) {
 	m, _, _ := newTest(t, &fakeBackend{})
 	showChat(t, m, boxAnswer)
 	view := m.View()
-	for _, want := range []string{"╭─ 1 · python", "⧉ Copy", "│ print(\"hi\")", "│     print(i)", "╭─ 2 · sh", "│ echo two"} {
+	first, second := codeNum(boxAnswer, 1), codeNum(boxAnswer, 2)
+	for _, want := range []string{fmt.Sprintf("╭─ %d · python", first), "⧉ Copy", "│ print(\"hi\")", "│     print(i)", fmt.Sprintf("╭─ %d · sh", second), "│ echo two"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view lacks %q:\n%s", want, view)
 		}
@@ -173,7 +175,7 @@ func TestStreamingUnclosedBlockHasABox(t *testing.T) {
 	m, _, _ := newTest(t, &fakeBackend{})
 	showChat(t, m, "Here:\n\n```go\nfunc main() {\n")
 	view := m.View()
-	if !strings.Contains(view, "╭─ 1 · go") || !strings.Contains(view, "╰") {
+	if !strings.Contains(view, "╭─ 2 · go") || !strings.Contains(view, "╰") {
 		t.Fatalf("an open block must still be a box:\n%s", view)
 	}
 }
@@ -182,7 +184,7 @@ func TestCodeInAListItemKeepsItsText(t *testing.T) {
 	m, _, _ := newTest(t, &fakeBackend{})
 	showChat(t, m, "- item\n  ```py\n  x=1\n  ```\n- other")
 	view := m.View()
-	if !strings.Contains(view, "item") || !strings.Contains(view, "╭─ 1 · py") || !strings.Contains(view, "x=1") || !strings.Contains(view, "other") {
+	if !strings.Contains(view, "item") || !strings.Contains(view, "╭─ 2 · py") || !strings.Contains(view, "x=1") || !strings.Contains(view, "other") {
 		t.Fatalf("view:\n%s", view)
 	}
 	if strings.Contains(view, codeMarkPrefix) {
@@ -196,12 +198,12 @@ func TestClickingCopyCopiesTheBlockAndShowsCopied(t *testing.T) {
 	m.View()
 	var h *hit
 	for i := range m.hits {
-		if m.hits[i].kind == hitCopy && m.hits[i].act == 2 {
+		if m.hits[i].kind == hitCopy && m.hits[i].act == codeNum(boxAnswer, 2) {
 			h = &m.hits[i]
 		}
 	}
 	if h == nil {
-		t.Fatal("no Copy hit for block 2")
+		t.Fatalf("no Copy hit for the second code block (block %d)", codeNum(boxAnswer, 2))
 	}
 	if !strings.Contains(strings.Split(m.View(), "\n")[h.y], "⧉ Copy") {
 		t.Fatal("the label is not where the hit is")
@@ -237,8 +239,9 @@ func TestCopyHoverStyle(t *testing.T) {
 	m.View()
 	var h hit
 	for _, x := range m.hits {
-		if x.kind == hitCopy && x.act == 1 {
+		if x.kind == hitCopy {
 			h = x
+			break
 		}
 	}
 	plain := m.View()
@@ -248,7 +251,7 @@ func TestCopyHoverStyle(t *testing.T) {
 	}
 }
 
-func TestWalkingTheCodeBlocks(t *testing.T) {
+func TestWalkingTheBlocks(t *testing.T) {
 	m, _, copied := newTest(t, &fakeBackend{})
 	m.thread = Thread{ID: "c", Messages: []Message{
 		{Role: "user", Text: "q1"},
@@ -259,40 +262,59 @@ func TestWalkingTheCodeBlocks(t *testing.T) {
 		{Role: "assistant", Text: "three\n\n```c\nC3\n```"},
 	}}
 	m.msgSel, m.focus = 0, paneChat
+	// every block is walked, the paragraphs as well as the code
 	keys(m, "]")
 	if !m.walk.on || m.walk.msg != 1 || m.walk.block != 1 || m.msgSel != 1 {
 		t.Fatalf("walk %+v sel %d", m.walk, m.msgSel)
 	}
-	keys(m, "]")
-	if m.walk.block != 2 {
+	keys(m, "y")
+	if (*copied)[len(*copied)-1] != "one" {
+		t.Fatalf("the first block is the paragraph: %q", *copied)
+	}
+	keys(m, "]", "]")
+	if m.walk.block != 3 {
 		t.Fatalf("walk %+v", m.walk)
 	}
 	keys(m, "y")
-	if len(*copied) != 1 || (*copied)[0] != "B2" {
+	if (*copied)[len(*copied)-1] != "B2" {
 		t.Fatalf("copied %q", *copied)
+	}
+	// the answer with no code has a block of its own now
+	keys(m, "]")
+	if m.walk.msg != 3 || m.walk.block != 1 {
+		t.Fatalf("an answer without code is walked too: %+v", m.walk)
 	}
 	keys(m, "]")
 	if m.walk.msg != 5 || m.walk.block != 1 || m.msgSel != 5 {
 		t.Fatalf("across messages: %+v", m.walk)
 	}
-	keys(m, "]")
-	if !strings.Contains(m.status, "last code block") || m.walk.msg != 5 {
+	keys(m, "]", "]")
+	if !strings.Contains(m.status, "last block") || m.walk.msg != 5 {
 		t.Fatalf("status %q walk %+v", m.status, m.walk)
 	}
 	keys(m, "enter")
 	if (*copied)[len(*copied)-1] != "C3" {
 		t.Fatalf("enter copies the walked block: %q", *copied)
 	}
-	keys(m, "[")
-	if m.walk.msg != 1 || m.walk.block != 2 {
+	keys(m, "[", "[")
+	if m.walk.msg != 3 || m.walk.block != 1 {
 		t.Fatalf("back: %+v", m.walk)
 	}
-	keys(m, "[")
-	if m.walk.msg != 1 || m.walk.block != 1 {
-		t.Fatalf("back again: %+v", m.walk)
-	}
-	if !strings.Contains(m.View(), "A1") {
+	if !strings.Contains(m.View(), "no code here") {
 		t.Fatal("the walked block must be in view")
+	}
+	// the block walked to carries the copy label, and clicking it copies
+	var label *hit
+	for i := range m.hits {
+		if m.hits[i].kind == hitCopy && m.hits[i].index == 3 {
+			label = &m.hits[i]
+		}
+	}
+	if label == nil {
+		t.Fatalf("the block walked to should offer ⧉ Copy:\n%s", m.View())
+	}
+	if !strings.Contains(strings.Split(m.View(), "\n")[label.y], "⧉ Copy") {
+		t.Fatalf("the label is not where the hit is:\n%s", m.View())
 	}
 	keys(m, "esc")
 	if m.walk.on {
@@ -325,7 +347,15 @@ func TestWalkingFromTheTop(t *testing.T) {
 	if m.walk.msg != 2 {
 		t.Fatalf("] from message 1 goes on to message 2: %+v", m.walk)
 	}
+	// an answer that is only words still has a block to walk to
 	m.thread = Thread{ID: "c", Messages: []Message{{Role: "assistant", Text: "no code"}}}
+	m.walk.on, m.msgSel = false, 0
+	keys(m, "]")
+	if !m.walk.on || m.walk.block != 1 {
+		t.Fatalf("walk %+v status %q", m.walk, m.status)
+	}
+	// a chat with nothing but a question has nothing to copy
+	m.thread = Thread{ID: "c", Messages: []Message{{Role: "user", Text: "q"}}}
 	m.walk.on = false
 	keys(m, "]")
 	if !m.bad {

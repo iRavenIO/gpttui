@@ -64,8 +64,59 @@ func (m *window) copyLabelAt(x, w int, l chatLine) (int, int, bool) {
 	return x + w - 2 - lw, lw, true
 }
 
+// walked says whether row l belongs to the block the keys walked to.
+func (m *window) walked(l chatLine) bool {
+	return m.walk.on && m.walk.msg == l.msg && m.walk.block == l.block
+}
+
+// walkedLabelRow is the row of the layout that carries the "⧉ Copy" label
+// of the block walked to: the first row of that block when it is not a
+// code box (those have the label on their top edge), or -1.
+func (m *window) walkedLabelRow(lines []chatLine) int {
+	if !m.walk.on {
+		return -1
+	}
+	for i, l := range lines {
+		if l.kind == lineAnswer && l.block > 0 && m.walked(l) && strings.TrimSpace(stripANSI(l.text)) != "" {
+			return i
+		}
+	}
+	return -1
+}
+
+// blockLabelAt is where the copy label of a walked block fits on its first
+// row: in the row's own empty space, on whichever side is free — the left
+// of a right-to-left line, the right of a left-to-right one. A row that is
+// full gets no label; drawing over the answer to offer a copy button would
+// be a poor trade, and the bar beside the block already marks it.
+func (m *window) blockLabelAt(d drawn, x, w int, l chatLine) (int, int, bool) {
+	lw := runewidth.StringWidth(m.copyLabel(l, w)) + 2
+	left, right := d.x0-x, (x+w)-(d.x0+d.line.Width)
+	switch {
+	case right >= lw+1:
+		return x + w - lw, lw, true
+	case left >= lw+1:
+		return x, lw, true
+	}
+	return 0, 0, false
+}
+
+// drawCopyLabel puts the label of a block over the end of a row.
+func (m *window) drawCopyLabel(cv *tk.Canvas, x, y, lw, w int, l chatLine) {
+	accent := m.theme.Accent()
+	st := tk.Style{BG: m.theme.Sel(), FG: accent, Bold: true}
+	switch {
+	case m.copied.on && m.copied.msg == l.msg && m.copied.block == l.block:
+		st = tk.Style{FG: accent, Bold: true}
+	case m.hover.kind == hitCopy && m.hover.index == l.msg && m.hover.act == l.block:
+		st = tk.Style{BG: accent, FG: tk.ReadableOn(accent), Bold: true}
+	}
+	cv.Fill(x, y, lw, 1, st)
+	cv.Text(x+1, y, m.copyLabel(l, w), st, lw-2)
+}
+
 func (m *window) drawCode(cv *tk.Canvas, x, y, w int, l chatLine) {
-	walked := m.walk.on && m.walk.msg == l.msg && m.walk.block == l.block
+	walked := m.walked(l)
 	accent := m.theme.Accent()
 	frame := tk.Style{FG: m.theme.Line()}
 	if walked {
@@ -147,28 +198,32 @@ func dropIndent(s string, n int) string {
 
 // --- walking the blocks ---------------------------------------------------------
 
-type codePos struct{ msg, block int }
+type codePos struct {
+	msg, block int
+	label      string
+}
 
-// codePositions are the code blocks of the chat, in order.
-func (m *window) codePositions() []codePos {
+// blockPositions are the blocks of every answer of the chat, in order.
+func (m *window) blockPositions() []codePos {
 	var out []codePos
 	for i, msg := range m.thread.Messages {
 		if msg.Role != "assistant" {
 			continue
 		}
-		for b := range codeBlocks(m.display(msg.Text)) {
-			out = append(out, codePos{i, b + 1})
+		for _, b := range copyableBlocks(m.display(msg.Text)) {
+			out = append(out, codePos{msg: i, block: b.n, label: b.label()})
 		}
 	}
 	return out
 }
 
-// walkCode goes to the next (d 1) or previous (d -1) code block of the
-// chat and shows it.
-func (m *window) walkCode(d int) tea.Cmd {
-	all := m.codePositions()
+// walkBlock goes to the next (d 1) or previous (d -1) block of the chat and
+// shows it. Every block is walked, not only the code: a table, a list or a
+// quote is just as much worth copying.
+func (m *window) walkBlock(d int) tea.Cmd {
+	all := m.blockPositions()
 	if len(all) == 0 {
-		return m.say("There are no code blocks in this chat", true)
+		return m.say("There is nothing to copy in this chat yet", true)
 	}
 	at := -1
 	switch {
@@ -195,21 +250,21 @@ func (m *window) walkCode(d int) tea.Cmd {
 	}
 	if at < 0 || at >= len(all) {
 		if d > 0 {
-			return m.say("That was the last code block", false)
+			return m.say("That was the last block", false)
 		}
-		return m.say("That was the first code block", false)
+		return m.say("That was the first block", false)
 	}
 	p := all[at]
 	m.walk = walkState{on: true, msg: p.msg, block: p.block}
 	if m.focus == paneList {
 		m.focus = paneChat
 	}
-	m.msgSel, m.follow, m.reveal = p.msg, false, true
-	return m.say(fmt.Sprintf("Code block %d of %d: y or enter copies it, ] [ move, esc leaves", at+1, len(all)), false)
+	m.msgSel, m.follow, m.reveal = p.msg, false, revealAny
+	return m.say(fmt.Sprintf("%s, block %d of %d: y or enter copies it, ] [ move, esc leaves", p.label, at+1, len(all)), false)
 }
 
 // copyWalked copies the block the keys walked to.
 func (m *window) copyWalked() tea.Cmd {
 	m.msgSel = m.walk.msg
-	return m.copyCode(m.walk.block)
+	return m.copyBlock(m.walk.block, "")
 }
